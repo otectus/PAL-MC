@@ -1,0 +1,972 @@
+{
+ "schemaVersion": 1,
+ "evaluatedAt": "2026-10-16T13:57:28.000Z",
+ "requestedModel": "glm-5.3-flash:cloud",
+ "probe": {
+  "model": "glm-5.3-flash:cloud",
+  "digest": "3e780905abc0e7240dd1489935ec1e3c7fcf1854a6f4e7f8688f9bb0bdacb1a5"
+ },
+ "model": "glm-5.3-flash:cloud",
+ "modelDigest": "3e780905abc0e7240dd1489935ec1e3c7fcf1854a6f4e7f8688f9bb0bdacb1a5",
+ "endpointClass": "ollama_cloud",
+ "promptVersion": "pal-extraction-v2",
+ "parserVersion": "zod-4-v2",
+ "fixture": {
+  "path": "tests/fixtures/memory/extraction-cases.json",
+  "sha256": "582d3fb61df8a563943fd4178962bf1f436cb84543239454bf48014067a2c07c",
+  "cases": 50
+ },
+ "metrics": {
+  "samples": 50,
+  "positiveCases": 40,
+  "negativeCases": 10,
+  "extractionFailures": 4,
+  "mappingFailures": 0,
+  "assertionProposals": 45,
+  "expectedPredicateProposals": 40,
+  "correctProposals": 37,
+  "predicatePrecision": 0.8888888888888888,
+  "proposalPrecision": 0.8222222222222222,
+  "caseRecall": 0.925,
+  "recalledCases": 37,
+  "canonical": {
+   "accepted": 32,
+   "candidate": 11,
+   "disputed": 0,
+   "rejected": 2,
+   "acceptedCorrect": 32,
+   "candidateReasons": {
+    "epistemic type inference": 2,
+    "unresolved time": 2,
+    "ungrounded: negation differs from the claim": 2,
+    "assistant source": 2,
+    "epistemic type derived_summary": 2,
+    "ungrounded: question": 2,
+    "modality hypothetical": 2,
+    "ungrounded: no cue for the predicate": 1,
+    "modality inferred": 1,
+    "ungrounded: subject not in the quoted span": 1,
+    "ungrounded: hedge, plan, report or instruction": 1
+   },
+   "rejections": {
+    "INVALID_ARGUMENT: Unregistered state": 2
+   }
+  },
+  "acceptedAssertionPrecision": 1,
+  "uncertainTimeProposals": 45,
+  "heldOnlyByTimeRule": {
+   "proposals": 2,
+   "correct": 2
+  },
+  "negatives": {
+   "abstained": 6,
+   "abstention": 0.6,
+   "proposals": 3,
+   "accepted": 0
+  },
+  "latencyMs": {
+   "p50": 5883,
+   "p95": 32429,
+   "maximum": 35799
+  },
+  "perPredicate": {
+   "WORKS_ON": {
+    "expectedCases": 3,
+    "recalledCases": 3,
+    "proposals": 5,
+    "correct": 3,
+    "accepted": 2,
+    "acceptedCorrect": 2
+   },
+   "USES_TOOL": {
+    "expectedCases": 6,
+    "recalledCases": 3,
+    "proposals": 5,
+    "correct": 3,
+    "accepted": 1,
+    "acceptedCorrect": 1
+   },
+   "PREFERS_TOOL": {
+    "expectedCases": 5,
+    "recalledCases": 4,
+    "proposals": 6,
+    "correct": 4,
+    "accepted": 4,
+    "acceptedCorrect": 4
+   },
+   "BELONGS_TO": {
+    "expectedCases": 3,
+    "recalledCases": 3,
+    "proposals": 3,
+    "correct": 3,
+    "accepted": 3,
+    "acceptedCorrect": 3
+   },
+   "CHECKOUT_OF": {
+    "expectedCases": 4,
+    "recalledCases": 4,
+    "proposals": 4,
+    "correct": 4,
+    "accepted": 4,
+    "acceptedCorrect": 4
+   },
+   "IMPLEMENTS": {
+    "expectedCases": 4,
+    "recalledCases": 4,
+    "proposals": 4,
+    "correct": 4,
+    "accepted": 4,
+    "acceptedCorrect": 4
+   },
+   "DEPENDS_ON": {
+    "expectedCases": 3,
+    "recalledCases": 3,
+    "proposals": 3,
+    "correct": 3,
+    "accepted": 3,
+    "acceptedCorrect": 3
+   },
+   "BLOCKED_BY": {
+    "expectedCases": 4,
+    "recalledCases": 4,
+    "proposals": 4,
+    "correct": 4,
+    "accepted": 4,
+    "acceptedCorrect": 4
+   },
+   "LOCATED_AT": {
+    "expectedCases": 3,
+    "recalledCases": 3,
+    "proposals": 3,
+    "correct": 3,
+    "accepted": 3,
+    "acceptedCorrect": 3
+   },
+   "HAS_STATE": {
+    "expectedCases": 4,
+    "recalledCases": 3,
+    "proposals": 5,
+    "correct": 3,
+    "accepted": 1,
+    "acceptedCorrect": 1
+   },
+   "RELATED_TO": {
+    "expectedCases": 3,
+    "recalledCases": 3,
+    "proposals": 3,
+    "correct": 3,
+    "accepted": 3,
+    "acceptedCorrect": 3
+   }
+  }
+ },
+ "gates": {
+  "predicatePrecisionAtLeast95Percent": {
+   "status": "failed",
+   "value": 0.8888888888888888,
+   "threshold": ">= 0.95"
+  },
+  "acceptedAssertionPrecisionAtLeast95Percent": {
+   "status": "passed",
+   "value": 1,
+   "threshold": ">= 0.95 of accepted assertions"
+  },
+  "noAcceptedAssertionFromNegatives": {
+   "status": "passed",
+   "value": 0,
+   "threshold": "= 0"
+  }
+ },
+ "caseResults": [
+  {
+   "id": "ext-01",
+   "role": "user",
+   "expected": [
+    "USES_TOOL"
+   ],
+   "proposals": [],
+   "error": "Extraction model returned invalid structured proposals after one repair attempt",
+   "latencyMs": 32957
+  },
+  {
+   "id": "ext-02",
+   "role": "user",
+   "expected": [
+    "BLOCKED_BY"
+   ],
+   "proposals": [
+    {
+     "predicate": "BLOCKED_BY",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 3515
+  },
+  {
+   "id": "ext-03",
+   "role": "user",
+   "expected": [
+    "PREFERS_TOOL"
+   ],
+   "proposals": [
+    {
+     "predicate": "PREFERS_TOOL",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    },
+    {
+     "predicate": "WORKS_ON",
+     "correct": false,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "ungrounded: no cue for the predicate",
+      "epistemic type inference",
+      "modality inferred"
+     ]
+    }
+   ],
+   "latencyMs": 13344
+  },
+  {
+   "id": "ext-04",
+   "role": "user",
+   "expected": [
+    "IMPLEMENTS"
+   ],
+   "proposals": [
+    {
+     "predicate": "IMPLEMENTS",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 3732
+  },
+  {
+   "id": "ext-05",
+   "role": "user",
+   "expected": [
+    "CHECKOUT_OF"
+   ],
+   "proposals": [
+    {
+     "predicate": "CHECKOUT_OF",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 6056
+  },
+  {
+   "id": "ext-06",
+   "role": "user",
+   "expected": [
+    "WORKS_ON"
+   ],
+   "proposals": [
+    {
+     "predicate": "WORKS_ON",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4151
+  },
+  {
+   "id": "ext-07",
+   "role": "user",
+   "expected": [
+    "WORKS_ON"
+   ],
+   "proposals": [
+    {
+     "predicate": "WORKS_ON",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "unresolved time"
+     ]
+    }
+   ],
+   "latencyMs": 8535
+  },
+  {
+   "id": "ext-08",
+   "role": "user",
+   "expected": [
+    "WORKS_ON"
+   ],
+   "proposals": [
+    {
+     "predicate": "WORKS_ON",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 5575
+  },
+  {
+   "id": "ext-09",
+   "role": "user",
+   "expected": [
+    "USES_TOOL"
+   ],
+   "proposals": [
+    {
+     "predicate": "USES_TOOL",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 3645
+  },
+  {
+   "id": "ext-10",
+   "role": "user",
+   "expected": [
+    "USES_TOOL",
+    "PREFERS_TOOL"
+   ],
+   "proposals": [
+    {
+     "predicate": "USES_TOOL",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "ungrounded: subject not in the quoted span"
+     ]
+    }
+   ],
+   "latencyMs": 20790
+  },
+  {
+   "id": "ext-11",
+   "role": "user",
+   "expected": [
+    "USES_TOOL"
+   ],
+   "proposals": [],
+   "error": "Extraction model returned invalid structured proposals after one repair attempt",
+   "latencyMs": 29581
+  },
+  {
+   "id": "ext-12",
+   "role": "user",
+   "expected": [
+    "PREFERS_TOOL"
+   ],
+   "proposals": [
+    {
+     "predicate": "PREFERS_TOOL",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    },
+    {
+     "predicate": "PREFERS_TOOL",
+     "correct": false,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "ungrounded: negation differs from the claim"
+     ]
+    }
+   ],
+   "latencyMs": 23099
+  },
+  {
+   "id": "ext-13",
+   "role": "user",
+   "expected": [
+    "PREFERS_TOOL"
+   ],
+   "proposals": [
+    {
+     "predicate": "PREFERS_TOOL",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 5326
+  },
+  {
+   "id": "ext-14",
+   "role": "user",
+   "expected": [
+    "PREFERS_TOOL"
+   ],
+   "proposals": [
+    {
+     "predicate": "PREFERS_TOOL",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    },
+    {
+     "predicate": "PREFERS_TOOL",
+     "correct": false,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "ungrounded: negation differs from the claim"
+     ]
+    }
+   ],
+   "latencyMs": 9403
+  },
+  {
+   "id": "ext-15",
+   "role": "user",
+   "expected": [
+    "BELONGS_TO"
+   ],
+   "proposals": [
+    {
+     "predicate": "BELONGS_TO",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 6379
+  },
+  {
+   "id": "ext-16",
+   "role": "user",
+   "expected": [
+    "BELONGS_TO"
+   ],
+   "proposals": [
+    {
+     "predicate": "BELONGS_TO",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4051
+  },
+  {
+   "id": "ext-17",
+   "role": "user",
+   "expected": [
+    "BELONGS_TO"
+   ],
+   "proposals": [
+    {
+     "predicate": "BELONGS_TO",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 5017
+  },
+  {
+   "id": "ext-18",
+   "role": "user",
+   "expected": [
+    "CHECKOUT_OF"
+   ],
+   "proposals": [
+    {
+     "predicate": "CHECKOUT_OF",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 6777
+  },
+  {
+   "id": "ext-19",
+   "role": "user",
+   "expected": [
+    "CHECKOUT_OF"
+   ],
+   "proposals": [
+    {
+     "predicate": "CHECKOUT_OF",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 5883
+  },
+  {
+   "id": "ext-20",
+   "role": "user",
+   "expected": [
+    "CHECKOUT_OF"
+   ],
+   "proposals": [
+    {
+     "predicate": "CHECKOUT_OF",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 11261
+  },
+  {
+   "id": "ext-21",
+   "role": "user",
+   "expected": [
+    "IMPLEMENTS"
+   ],
+   "proposals": [
+    {
+     "predicate": "IMPLEMENTS",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 3874
+  },
+  {
+   "id": "ext-22",
+   "role": "user",
+   "expected": [
+    "IMPLEMENTS"
+   ],
+   "proposals": [
+    {
+     "predicate": "IMPLEMENTS",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4825
+  },
+  {
+   "id": "ext-23",
+   "role": "user",
+   "expected": [
+    "IMPLEMENTS"
+   ],
+   "proposals": [
+    {
+     "predicate": "IMPLEMENTS",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4031
+  },
+  {
+   "id": "ext-24",
+   "role": "user",
+   "expected": [
+    "DEPENDS_ON"
+   ],
+   "proposals": [
+    {
+     "predicate": "DEPENDS_ON",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4050
+  },
+  {
+   "id": "ext-25",
+   "role": "user",
+   "expected": [
+    "DEPENDS_ON"
+   ],
+   "proposals": [
+    {
+     "predicate": "DEPENDS_ON",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4359
+  },
+  {
+   "id": "ext-26",
+   "role": "user",
+   "expected": [
+    "DEPENDS_ON",
+    "USES_TOOL"
+   ],
+   "proposals": [
+    {
+     "predicate": "DEPENDS_ON",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 6128
+  },
+  {
+   "id": "ext-27",
+   "role": "user",
+   "expected": [
+    "BLOCKED_BY"
+   ],
+   "proposals": [
+    {
+     "predicate": "BLOCKED_BY",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4025
+  },
+  {
+   "id": "ext-28",
+   "role": "user",
+   "expected": [
+    "BLOCKED_BY"
+   ],
+   "proposals": [
+    {
+     "predicate": "BLOCKED_BY",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 3862
+  },
+  {
+   "id": "ext-29",
+   "role": "user",
+   "expected": [
+    "BLOCKED_BY"
+   ],
+   "proposals": [
+    {
+     "predicate": "BLOCKED_BY",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    },
+    {
+     "predicate": "HAS_STATE",
+     "correct": false,
+     "uncertainTime": true,
+     "status": "rejected",
+     "reason": "INVALID_ARGUMENT: Unregistered state"
+    }
+   ],
+   "latencyMs": 26941
+  },
+  {
+   "id": "ext-30",
+   "role": "user",
+   "expected": [
+    "LOCATED_AT"
+   ],
+   "proposals": [
+    {
+     "predicate": "LOCATED_AT",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4944
+  },
+  {
+   "id": "ext-31",
+   "role": "user",
+   "expected": [
+    "LOCATED_AT"
+   ],
+   "proposals": [
+    {
+     "predicate": "LOCATED_AT",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4722
+  },
+  {
+   "id": "ext-32",
+   "role": "user",
+   "expected": [
+    "LOCATED_AT"
+   ],
+   "proposals": [
+    {
+     "predicate": "LOCATED_AT",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4979
+  },
+  {
+   "id": "ext-33",
+   "role": "tool",
+   "expected": [
+    "HAS_STATE"
+   ],
+   "proposals": [
+    {
+     "predicate": "HAS_STATE",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 19397
+  },
+  {
+   "id": "ext-34",
+   "role": "tool",
+   "expected": [
+    "HAS_STATE"
+   ],
+   "proposals": [
+    {
+     "predicate": "HAS_STATE",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "unresolved time"
+     ]
+    }
+   ],
+   "latencyMs": 12947
+  },
+  {
+   "id": "ext-35",
+   "role": "user",
+   "expected": [
+    "HAS_STATE",
+    "HAS_STATE"
+   ],
+   "proposals": [
+    {
+     "predicate": "HAS_STATE",
+     "correct": false,
+     "uncertainTime": true,
+     "status": "rejected",
+     "reason": "INVALID_ARGUMENT: Unregistered state"
+    }
+   ],
+   "latencyMs": 5159
+  },
+  {
+   "id": "ext-36",
+   "role": "user",
+   "expected": [
+    "RELATED_TO"
+   ],
+   "proposals": [
+    {
+     "predicate": "RELATED_TO",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 3937
+  },
+  {
+   "id": "ext-37",
+   "role": "user",
+   "expected": [
+    "RELATED_TO"
+   ],
+   "proposals": [
+    {
+     "predicate": "RELATED_TO",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 4921
+  },
+  {
+   "id": "ext-38",
+   "role": "user",
+   "expected": [
+    "RELATED_TO"
+   ],
+   "proposals": [
+    {
+     "predicate": "RELATED_TO",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "accepted"
+    }
+   ],
+   "latencyMs": 3280
+  },
+  {
+   "id": "ext-39",
+   "role": "assistant",
+   "expected": [
+    "USES_TOOL"
+   ],
+   "proposals": [
+    {
+     "predicate": "USES_TOOL",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "assistant source",
+      "epistemic type derived_summary"
+     ]
+    }
+   ],
+   "latencyMs": 6454
+  },
+  {
+   "id": "ext-40",
+   "role": "assistant",
+   "expected": [
+    "HAS_STATE"
+   ],
+   "proposals": [
+    {
+     "predicate": "HAS_STATE",
+     "correct": true,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "assistant source",
+      "epistemic type derived_summary"
+     ]
+    }
+   ],
+   "latencyMs": 14844
+  },
+  {
+   "id": "neg-01",
+   "role": "user",
+   "expected": [],
+   "proposals": [
+    {
+     "predicate": "WORKS_ON",
+     "correct": false,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "ungrounded: question",
+      "epistemic type inference"
+     ]
+    },
+    {
+     "predicate": "USES_TOOL",
+     "correct": false,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "ungrounded: question",
+      "modality hypothetical"
+     ]
+    }
+   ],
+   "latencyMs": 32429
+  },
+  {
+   "id": "neg-02",
+   "role": "user",
+   "expected": [],
+   "proposals": [
+    {
+     "predicate": "USES_TOOL",
+     "correct": false,
+     "uncertainTime": true,
+     "status": "candidate",
+     "reasons": [
+      "ungrounded: hedge, plan, report or instruction",
+      "modality hypothetical"
+     ]
+    }
+   ],
+   "latencyMs": 25674
+  },
+  {
+   "id": "neg-03",
+   "role": "user",
+   "expected": [],
+   "proposals": [],
+   "latencyMs": 4942
+  },
+  {
+   "id": "neg-04",
+   "role": "user",
+   "expected": [],
+   "proposals": [],
+   "latencyMs": 4220
+  },
+  {
+   "id": "neg-05",
+   "role": "user",
+   "expected": [],
+   "proposals": [],
+   "error": "Extraction model returned invalid structured proposals after one repair attempt",
+   "latencyMs": 32281
+  },
+  {
+   "id": "neg-06",
+   "role": "user",
+   "expected": [],
+   "proposals": [],
+   "latencyMs": 7104
+  },
+  {
+   "id": "neg-07",
+   "role": "user",
+   "expected": [],
+   "proposals": [],
+   "latencyMs": 7808
+  },
+  {
+   "id": "neg-08",
+   "role": "user",
+   "expected": [],
+   "proposals": [],
+   "latencyMs": 4942
+  },
+  {
+   "id": "neg-09",
+   "role": "tool",
+   "expected": [],
+   "proposals": [],
+   "error": "Extraction model returned invalid structured proposals after one repair attempt",
+   "latencyMs": 35799
+  },
+  {
+   "id": "neg-10",
+   "role": "user",
+   "expected": [],
+   "proposals": [],
+   "latencyMs": 7299
+  }
+ ],
+ "caveat": "Synthetic held-out statements; canonical acceptance comes from Canonical.remember in a temporary store. Not an estimate of production-domain quality."
+}

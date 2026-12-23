@@ -1,0 +1,18 @@
+[Unit]
+Description=PAL for Minecraft session broker
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node /usr/share/pal-mc/broker/main.ts
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+RestartForceExitStatus=75
+SuccessExitStatus=75
+UMask=0077
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin"
+
+[Install]
+WantedBy=graphical-session.target

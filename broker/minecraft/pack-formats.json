@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "versions": {
+    "1.19.2": { "resource": 9, "data": 10, "singularDataDirs": false },
+    "1.20.1": { "resource": 15, "data": 15, "singularDataDirs": false },
+    "1.20.4": { "resource": 22, "data": 26, "singularDataDirs": false },
+    "1.20.6": { "resource": 32, "data": 41, "singularDataDirs": false },
+    "1.21.1": { "resource": 34, "data": 48, "singularDataDirs": true },
+    "1.21.4": { "resource": 46, "data": 61, "singularDataDirs": true },
+    "1.21.5": { "resource": 55, "data": 71, "singularDataDirs": true },
+    "1.21.8": { "resource": 64, "data": 81, "singularDataDirs": true },
+    "1.21.11": { "resource": 75, "data": 94, "singularDataDirs": true },
+    "26.1": { "resource": 80, "data": 100, "singularDataDirs": true }
+  },
+  "dataDirAliases": [
+    ["recipes", "recipe"],
+    ["loot_tables", "loot_table"],
+    ["advancements", "advancement"],
+    ["predicates", "predicate"],
+    ["item_modifiers", "item_modifier"],
+    ["structures", "structure"],
+    ["functions", "function"],
+    ["tags/items", "tags/item"],
+    ["tags/blocks", "tags/block"],
+    ["tags/entity_types", "tags/entity_type"],
+    ["tags/fluids", "tags/fluid"],
+    ["tags/game_events", "tags/game_event"]
+  ]
+}

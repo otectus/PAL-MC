@@ -1,0 +1,214 @@
+name: PAL desktop checks
+on:
+  pull_request:
+    paths-ignore: ['mobile/**', 'docs/**', '**/*.md']
+  push:
+    branches: [main, master]
+    paths-ignore: ['mobile/**', 'docs/**', '**/*.md']
+permissions:
+  contents: read
+# Four independent jobs, so a failure in one gate does not hide the results of the others; the final
+# `desktop` job fails unless all four succeeded. Container jobs install packages as root, then every
+# build and test step runs as an ordinary user (tools/ci-user.sh): root ignores the file permission
+# bits that the backup and private-directory checks depend on. Each job writes into its own report
+# directory so stale XML cannot satisfy a gate. Reports are uploaded and summarized even when a step
+# fails, and every skipped test is listed with its reason.
+jobs:
+  broker:
+    name: Broker, contract and Node tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # PAL targets Arch's current toolchain; the Node tests need no Qt.
+    container: archlinux:base-devel
+    steps:
+      - name: Install test dependencies (root)
+        # gcc builds the confined file helper the Workbench tests use; bubblewrap, ripgrep and poppler cover
+        # Code Lab isolation, regex search and PDF extraction (their tests skip with a reason when absent). ffmpeg makes
+        # the short videos and sounds the provider tests send.
+        run: pacman -Syu --noconfirm --needed git nodejs npm python fish zsh sox libebur128 gcc bubblewrap ripgrep poppler ffmpeg
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .node-version
+      - name: Hand the checkout to an unprivileged user
+        run: tools/ci-user.sh setup
+      - run: tools/ci-user.sh run npm ci
+      - name: Verify locked dependency audit gate and disposition
+        run: |
+          cat <<'EOF' > "$RUNNER_TEMP/check-audit.mjs"
+          import { readFileSync } from 'node:fs';
+          import { strict as assert } from 'node:assert';
+
+          export function evaluateAuditReport(raw, { label, failOnHighOrCritical = false }) {
+            if (typeof raw !== 'string' || !raw.trim()) {
+              return { ok: false, reason: `${label}: missing or empty audit output`, counts: null };
+            }
+            let report;
+            try { report = JSON.parse(raw); } catch (error) {
+              return { ok: false, reason: `${label}: malformed audit JSON (${error.message})`, counts: null };
+            }
+            if (!report || typeof report !== 'object' || report.error) {
+              const detail = report?.error?.summary || report?.error?.code || 'registry or audit error';
+              return { ok: false, reason: `${label}: audit unavailable (${detail})`, counts: null };
+            }
+            const counts = report?.metadata?.vulnerabilities;
+            if (!counts || typeof counts !== 'object' || !['low', 'moderate', 'high', 'critical'].every(k => typeof counts[k] === 'number')) {
+              return { ok: false, reason: `${label}: incomplete audit metadata`, counts: null };
+            }
+            const highOrCritical = counts.high + counts.critical;
+            const summary = `${label}: critical=${counts.critical} high=${counts.high} moderate=${counts.moderate} low=${counts.low}`;
+            if (failOnHighOrCritical && highOrCritical > 0) {
+              return { ok: false, reason: `${summary} (unresolved high/critical runtime advisories)`, counts };
+            }
+            return { ok: true, reason: summary, counts };
+          }
+
+          if (process.argv[2] === '--self-test') {
+            const clean = JSON.stringify({ metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } }, vulnerabilities: {} });
+            const high = JSON.stringify({ metadata: { vulnerabilities: { info: 0, low: 0, moderate: 1, high: 1, critical: 0, total: 2 } }, vulnerabilities: { ws: { severity: 'high' } } });
+            const moderateOnly = JSON.stringify({ metadata: { vulnerabilities: { info: 0, low: 0, moderate: 1, high: 0, critical: 0, total: 1 } }, vulnerabilities: { semver: { severity: 'moderate' } } });
+            const errJson = JSON.stringify({ error: { code: 'ENOTFOUND', summary: 'registry unreachable' } });
+            assert.equal(evaluateAuditReport(clean, { label: 'clean', failOnHighOrCritical: true }).ok, true);
+            assert.equal(evaluateAuditReport(high, { label: 'high', failOnHighOrCritical: true }).ok, false);
+            assert.equal(evaluateAuditReport(moderateOnly, { label: 'mod', failOnHighOrCritical: true }).ok, true);
+            assert.equal(evaluateAuditReport('', { label: 'missing', failOnHighOrCritical: true }).ok, false);
+            assert.equal(evaluateAuditReport('{invalid', { label: 'invalid', failOnHighOrCritical: true }).ok, false);
+            assert.equal(evaluateAuditReport(errJson, { label: 'unavailable', failOnHighOrCritical: true }).ok, false);
+            console.log('Audit decision logic self-test passed.');
+            process.exit(0);
+          }
+
+          const prod = evaluateAuditReport(readFileSync(process.argv[2], 'utf8'), { label: 'runtime (omit=dev)', failOnHighOrCritical: true });
+          const full = evaluateAuditReport(readFileSync(process.argv[3], 'utf8'), { label: 'full graph', failOnHighOrCritical: false });
+          console.log(prod.reason);
+          console.log(full.reason);
+          if (!prod.ok || !full.ok) {
+            if (!prod.ok) console.error(prod.reason);
+            if (!full.ok) console.error(full.reason);
+            process.exit(1);
+          }
+          EOF
+          node "$RUNNER_TEMP/check-audit.mjs" --self-test
+          mkdir -p reports-broker
+          tools/ci-user.sh run npm audit --omit=dev --json > "$RUNNER_TEMP/audit-prod.json" || true
+          tools/ci-user.sh run npm audit --json > "$RUNNER_TEMP/audit-full.json" || true
+          node "$RUNNER_TEMP/check-audit.mjs" "$RUNNER_TEMP/audit-prod.json" "$RUNNER_TEMP/audit-full.json"
+      - name: Verify the SoX runtime used by speech tests
+        run: tools/ci-user.sh run sox --version
+      - run: tools/ci-user.sh run npm run typecheck
+      - name: Build the Node-API modules the tests load
+        run: tools/ci-user.sh run tools/build-node-addons.sh
+      - name: Node tests (npm test, with a JUnit report)
+        run: tools/ci-user.sh run env -u TZ PAL_TTS_DISABLED=1 node --import ./tests/fixtures/memory-environment.ts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=reports-broker/node-tests.xml tests/*.test.ts
+      - name: Validate non-empty broker JUnit report
+        run: node tools/ci-test-report.mjs --validate --require-xml reports-broker/node-tests.xml
+      - name: Test report
+        if: ${{ !cancelled() }}
+        run: node tools/ci-test-report.mjs reports-broker >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-broker-reports
+          path: reports-broker/
+          if-no-files-found: warn
+          retention-days: 14
+  native:
+    name: Native build and QML component tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # PAL targets Arch's current Qt and layer-shell-qt, which Ubuntu does not ship.
+    container: archlinux:base-devel
+    steps:
+      - name: Install build and test dependencies (root)
+        run: pacman -Syu --noconfirm --needed git cmake ninja nodejs npm python qt6-base qt6-declarative layer-shell-qt adwaita-fonts xorg-server-xvfb
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .node-version
+      - name: Hand the checkout to an unprivileged user
+        run: tools/ci-user.sh setup
+      - run: tools/ci-user.sh run npm ci
+      - run: tools/ci-user.sh run npm run build
+      - name: Native and QML component tests
+        # The GPU check inherits this private X display; software checks select offscreen explicitly.
+        run: |
+          mkdir -p reports-native
+          tools/ci-user.sh run xvfb-run -a ctest --test-dir build --output-on-failure --output-junit "$GITHUB_WORKSPACE/reports-native/ctest.xml"
+      - name: Validate non-empty native CTest report
+        run: node tools/ci-test-report.mjs --validate --require-xml reports-native/ctest.xml
+      - name: Test report
+        if: ${{ !cancelled() }}
+        run: node tools/ci-test-report.mjs reports-native >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-native-reports
+          path: |
+            reports-native/
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+          retention-days: 14
+  interface:
+    name: Offscreen interface checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    container: archlinux:base-devel
+    steps:
+      - name: Install build and test dependencies (root)
+        run: pacman -Syu --noconfirm --needed git cmake ninja nodejs npm python qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg layer-shell-qt adwaita-fonts fish zsh sox xorg-server-xvfb
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .node-version
+      - name: Hand the checkout to an unprivileged user
+        run: tools/ci-user.sh setup
+      - run: tools/ci-user.sh run npm ci
+      - run: tools/ci-user.sh run npm run build
+      - name: Offscreen interface checks
+        env:
+          QT_QUICK_BACKEND: software
+          QT_QUICK_CONTROLS_STYLE: Basic
+          PAL_TTS_DISABLED: '1'
+          # connectedSurfacePoses deliberately validates every avatar, scale and route. Keep
+          # QtTest's per-function watchdog above the observed slow-CPU duration; the job timeout
+          # remains the outer bound for the whole gate.
+          QTEST_FUNCTION_TIMEOUT: '900000'
+        # Every assertion slot plus the scale review; the other review slots only record screenshots.
+        # Slots that need the live Hyprland compositor or desktop session skip themselves offscreen;
+        # the report lists each of those skips. The workspace expression names the host path in a
+        # container job, so the path is set here.
+        run: |
+          mkdir -p reports-interface
+          export QT_QPA_PLATFORM="offscreen:configfile=$GITHUB_WORKSPACE/tests/fixtures/offscreen-scales.json"
+          tools/ci-user.sh run ./build/pal-ui-check -functions > "$RUNNER_TEMP/ui-functions"
+          mapfile -t slots < <(sed -n 's/()$//p' "$RUNNER_TEMP/ui-functions" | grep -Ev '^(review|captureViews)$')
+          test "${#slots[@]}" -gt 0
+          tools/ci-user.sh run ./build/pal-ui-check -o "$GITHUB_WORKSPACE/reports-interface/ui-check.xml,junitxml" -o -,txt "${slots[@]}"
+      - name: Validate non-empty interface JUnit report
+        run: node tools/ci-test-report.mjs --validate --require-xml reports-interface/ui-check.xml
+      - name: Test report
+        if: ${{ !cancelled() }}
+        run: node tools/ci-test-report.mjs reports-interface >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-interface-reports
+          path: reports-interface/
+          if-no-files-found: warn
+          retention-days: 14
+  desktop:
+    # The single required result: every gate above must have succeeded.
+    name: PAL desktop checks
+    if: ${{ always() }}
+    needs: [broker, native, interface]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every desktop gate
+        env:
+          BROKER: ${{ needs.broker.result }}
+          NATIVE: ${{ needs.native.result }}
+          INTERFACE: ${{ needs.interface.result }}
+        run: |
+          echo "broker=$BROKER native=$NATIVE interface=$INTERFACE"
+          test "$BROKER" = success && test "$NATIVE" = success && test "$INTERFACE" = success

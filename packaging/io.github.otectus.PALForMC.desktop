@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PAL for Minecraft
+GenericName=Minecraft Modding & Modpack Workspace
+Comment=Inspect Minecraft mods, verify mod-to-instance build parity, and manage modding sessions
+Exec=pal-mc --show
+Icon=pal-mc
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=false

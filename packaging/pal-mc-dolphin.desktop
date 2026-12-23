@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Service
+MimeType=inode/directory;
+Actions=newConversation;
+X-KDE-Protocols=file
+X-KDE-RequiredNumberOfUrls=1
+X-KDE-Priority=TopLevel
+
+[Desktop Action newConversation]
+Name=Open in PAL for Minecraft
+Icon=pal-mc
+Exec=pal-mc --new-conversation %f
