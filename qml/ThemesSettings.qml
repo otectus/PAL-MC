@@ -14,7 +14,7 @@ ColumnLayout {
             Accessible.name: qsTr("Active theme")
             Layout.preferredWidth: Theme.pickerWidth; Layout.minimumWidth: 0
             model: Theme.presets
-            currentIndex: Math.max(0, model.indexOf(themes.prefs.preset))
+            currentIndex: model.indexOf(Theme.activePreset)
             onActivated: themes.prefs.preset = currentText
         }
     }
@@ -32,7 +32,7 @@ ColumnLayout {
                 readonly property var sample: Theme.paletteFor(modelData)
                 Layout.fillWidth: true; Layout.preferredWidth: 1
                 implicitHeight: Theme.rowDetailHeight
-                primary: themes.prefs.preset === modelData
+                primary: Theme.activePreset === modelData
                 Accessible.role: Accessible.RadioButton
                 Accessible.checked: primary
                 Accessible.name: modelData

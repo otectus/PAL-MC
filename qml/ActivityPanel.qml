@@ -9,6 +9,8 @@ ColumnLayout {
     signal retryRequested(string title)
     property bool expanded: false
     property real maximumHeight: Theme.menuMaxHeight
+    readonly property int minimumTimelineHeight: Theme.detailHeight + Theme.space2
+        + (searching || filtered ? Theme.controlHeight + Theme.space1 : 0)
     property string sessionId: App.selectedId
     property bool follow: true
     property string page: ""
@@ -68,16 +70,32 @@ ColumnLayout {
         default: return ""
         }
     }
-    readonly property string summary: {
+    readonly property bool offline: !App.connected || App.brokerUnresponsive
+    readonly property bool failed: App.session.status === "error" || (App.session.status === "idle" && !!App.session.error)
+    readonly property string countLabel: (App.activityCount === 1 ? qsTr("%1 event") : qsTr("%1 events")).arg(App.activityCount)
+    readonly property string statusLabel: {
+        if (App.brokerUnresponsive) return qsTr("Waiting for PAL")
+        if (!App.connected) return qsTr("Reconnecting")
+        if (App.session.status === "stopping") return qsTr("Stopping")
+        if (App.session.status === "interrupted") return qsTr("Interrupted")
+        if (App.session.status === "disconnected") return qsTr("Disconnected")
+        if (failed) return qsTr("Failed")
         const parts = []
         if (pendingInput.length) parts.push(qsTr("%1 awaiting input").arg(pendingInput.length))
         if (activeAgents.length) parts.push((activeAgents.length === 1 ? qsTr("%1 subagent active") : qsTr("%1 subagents active")).arg(activeAgents.length))
         else if (activityLabel && !pendingInput.length) parts.push(activityLabel)
         else if (agents.length) parts.push((agents.length === 1 ? qsTr("%1 subagent") : qsTr("%1 subagents")).arg(agents.length))
-        if (App.activityCount) parts.push((App.activityCount === 1 ? qsTr("%1 event") : qsTr("%1 events")).arg(App.activityCount))
-        if (!activityLabel && !pendingInput.length && App.activityCount) parts.push(App.session.error ? qsTr("Failed") : App.session.status === "idle" ? qsTr("Complete") : App.session.status)
+        if (!pendingInput.length && !activeAgents.length && !activityLabel) {
+            switch (App.session.status) {
+            case "starting": parts.unshift(qsTr("Starting")); break
+            case "working": parts.unshift(qsTr("Working")); break
+            case "waiting": parts.unshift(qsTr("Waiting for input")); break
+            default: parts.unshift(App.activityCount ? qsTr("Complete") : qsTr("Ready"))
+            }
+        }
         return parts.join(" · ")
     }
+    readonly property string summary: [statusLabel, countLabel].join(" · ")
     function clearFilters() {
         findField.clear()
         if (agentPage) agentScope = "all"
@@ -143,36 +161,77 @@ ColumnLayout {
         agentId: panel.agentFilter
     }
     spacing: expanded ? Theme.space1 : 0
-    implicitHeight: Theme.statusHeight + (expanded ? maximumHeight + spacing : 0)
+    implicitHeight: toggle.implicitHeight + (expanded ? maximumHeight + spacing : 0)
+    Layout.minimumHeight: implicitHeight
     CButton {
         id: toggle
+        readonly property color headingInk: Theme.text
+        readonly property color stateInk: panel.offline || panel.pendingInput.length ? Theme.amber
+            : panel.failed ? (Theme.original ? Theme.danger : Theme.error)
+            : Theme.accentText
         background: CFrame {
-            color: toggle.hovered ? Theme.raised : Theme.original ? Theme.surface : Theme.transparent
-            border.width: Theme.original ? Theme.bevel : 0
+            raised: Theme.original
+            recessed: toggle.down
+            color: Theme.original ? (toggle.hovered && !toggle.down ? Theme.raised : Theme.surface)
+                : toggle.down ? Theme.selected : toggle.hovered ? Theme.hoverRow : Theme.raised
+            border.width: Theme.original ? Theme.bevel : Theme.hairline
+            border.color: Theme.original ? Theme.black : toggle.hovered ? Theme.borderHover : Theme.line
             highlighted: toggle.visualFocus
         }
-        implicitHeight: Theme.statusHeight
+        implicitHeight: Theme.activityBarHeight
         objectName: "activityToggle"
         Layout.fillWidth: true
+        Layout.minimumHeight: implicitHeight
+        Layout.maximumHeight: implicitHeight
+        topPadding: 0; bottomPadding: 0
+        leftPadding: panel.narrow ? Theme.space2 : Theme.space3
+        rightPadding: leftPadding
         quiet: true
-        text: qsTr("Activity") + (panel.summary ? " · " + panel.summary : "")
-        help: panel.expanded ? qsTr("Hide activity log") : qsTr("Show activity log")
+        text: qsTr("Activity")
+        help: (panel.expanded ? qsTr("Hide activity log") : qsTr("Show activity log")) + "\n" + panel.summary
         Accessible.name: qsTr("Activity")
         Accessible.description: panel.summary
         Accessible.expanded: panel.expanded
         onClicked: panel.expanded = !panel.expanded
         contentItem: RowLayout {
             spacing: Theme.space2
-            CIcon { name: "activity"; color: Theme.accentText }
-            CText { Layout.fillWidth: false; text: qsTr("Activity"); font.weight: Font.DemiBold }
-            CText {
-                text: panel.summary
-                font.pixelSize: Theme.caption
-                color: panel.pendingInput.length ? Theme.amber : Theme.muted
-                wrapMode: Text.NoWrap
+            CIcon {
+                name: "activity"; color: toggle.stateInk
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: Theme.iconSize; Layout.preferredHeight: Theme.iconSize
+            }
+            Text {
+                visible: toggle.width >= Theme.pickerWidth
+                text: toggle.text; color: toggle.headingInk; font: toggle.font
+                Layout.alignment: Qt.AlignVCenter
+            }
+            Text {
+                objectName: "activityStatus"
+                Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.alignment: Qt.AlignVCenter
+                text: panel.statusLabel
+                color: toggle.stateInk
+                font.family: Theme.font; font.pixelSize: Theme.secondary
                 elide: Text.ElideRight
             }
-            CIcon { name: panel.expanded ? "down" : "chevron"; Layout.preferredWidth: Theme.iconSmall; Layout.preferredHeight: Theme.iconSmall }
+            Rectangle {
+                color: Theme.original ? Theme.raised : Theme.surface
+                radius: Theme.radiusChip
+                implicitWidth: eventCount.implicitWidth + Theme.space4
+                implicitHeight: eventCount.implicitHeight + Theme.space1
+                Layout.alignment: Qt.AlignVCenter
+                Text {
+                    id: eventCount; objectName: "activityCount"
+                    anchors.centerIn: parent
+                    text: toggle.width < Theme.formBreakpoint ? String(App.activityCount) : panel.countLabel
+                    color: toggle.headingInk
+                    font.family: Theme.font; font.pixelSize: Theme.secondary
+                }
+            }
+            CIcon {
+                name: panel.expanded ? "down" : "chevron"; color: toggle.headingInk
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: Theme.iconSmall; Layout.preferredHeight: Theme.iconSmall
+            }
         }
     }
     Rectangle {

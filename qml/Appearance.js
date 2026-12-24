@@ -1,7 +1,8 @@
 // Workspace, sidebar, raised surface and accent. Reading surfaces stay opaque.
+var defaultPreset = "Original"
 var presets = {
-    Deepslate: ["#14171C", "#171A20", "#20242B", "#70C5CA"],
     Original: ["#c6c6c6", "#c6c6c6", "#dedede", "#00434c"],
+    Deepslate: ["#14171C", "#171A20", "#20242B", "#70C5CA"],
     Stoneborn: ["#1D1E20", "#222326", "#292A2D", "#C4C7C9"],
     Overworld: ["#101D1C", "#142321", "#1F2C28", "#96CB89"],
     Nether: ["#201417", "#25181C", "#322126", "#F89580"],
@@ -21,7 +22,6 @@ var original = {
     input: "#18191b",
     selected: "#303030",
     codeSurface: "#090a0e",
-    userBubble: "#171821",
     approvalSurface: "#ffdf9b",
     questionSurface: "#c8e7ed",
     warningSurface: "#ffe7ae",
@@ -92,12 +92,13 @@ var original = {
 var accents = {Automatic:"", Diamond:"#70C5CA", Copper:"#E1AB7D", Emerald:"#96CB89", Amethyst:"#C1A4F5", Redstone:"#F89580"}
 function resolve(base, preset, accent, saturation) {
     const result = Object.assign({}, base)
-    const [surface,sidebar,raised,tint] = presets[preset] || presets.Deepslate
+    if (!Object.hasOwnProperty.call(presets, preset)) preset = defaultPreset
+    const [surface,sidebar,raised,tint] = presets[preset]
     Object.assign(result, {surface,sidebar,raised,stone:raised,sky:surface,transcript:surface,strip:surface})
     const light = preset === "Parchment"
     if (light) Object.assign(result, {
         background:"#E0D9CA", input:"#FFFDF5", codeSurface:"#F0E8D5", text:"#26231D", onDark:"#26231D", white:"#26231D",
-        muted:"#514B43", faint:"#5D574F", hint:"#514B43", selected:"#CBDDD5", recent:"#DADDD5", userBubble:"#E6DECD",
+        muted:"#514B43", faint:"#5D574F", hint:"#514B43", selected:"#CBDDD5", recent:"#DADDD5",
         hoverRow:"#E0D9C9", stoneHover:"#E0D9C9", stonePressed:"#D0CBBD", disabled:"#E3DDCE", line:"#B9B1A0", subtle:"#B9B1A0",
         approvalSurface:"#F4E3C6", questionSurface:"#DCE9E4", dangerSurface:"#F6DEDB", warningSurface:"#F4E3C6",
         questionBadge:"#DCE9E4", permissionBadge:"#F4E3C6", badgeSurface:"#E6DECD", selection:"#ACCBC8",

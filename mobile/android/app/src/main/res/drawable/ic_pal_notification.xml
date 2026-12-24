@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Crisp pixel hoverbot silhouette for notifications, Quick Settings tile, monochrome icon, and widget. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Antenna bulb + stem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M10,2 L14,2 L14,5 L13,5 L13,7 L11,7 L11,5 L10,5 Z" />
+    <!-- Blocky hoverbot head with visor cutout and glowing pixel eyes -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M5,7 L19,7 L19,10 L21,10 L21,16 L19,16 L19,19 L5,19 L5,16 L3,16 L3,10 L5,10 Z M7,10 L7,16 L17,16 L17,10 Z" />
+    <!-- Two pixel eyes -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M9,11.5 L11,11.5 L11,14.5 L9,14.5 Z M13,11.5 L15,11.5 L15,14.5 L13,14.5 Z" />
+    <!-- Neck/body hint -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M8,20 L16,20 L16,22 L8,22 Z" />
+</vector>

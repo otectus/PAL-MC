@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="pal_widget_corner">8dp</dimen>
+    <color name="pal_widget_surface">#14171C</color>
+    <color name="pal_widget_text">#E4E6E8</color>
+    <color name="pal_widget_muted">#A5ADB8</color>
+    <color name="pal_widget_accent">#70C5CA</color>
+    <color name="pal_widget_attention">#D9AF65</color>
+    <style name="Theme.PAL.Widget" parent="android:style/Theme.DeviceDefault.DayNight" />
+</resources>

@@ -1,0 +1,17 @@
+<resources>
+    <!-- A task its provider paused at a usage limit (broker/quota.ts). %1$s is the provider, %2$s the time in this phone's zone. -->
+    <string name="usage_limit_resumes_today">%1$s usage limit reached · Resumes at %2$s</string>
+    <string name="usage_limit_resumes_later">%1$s usage limit reached · Resumes %2$s</string>
+    <string name="usage_limit_estimated">%1$s (estimated)</string>
+    <string name="usage_limit_resuming">%1$s usage limit reset · Continuing the task…</string>
+    <string name="usage_limit_checking">%1$s usage limit · Checking whether the continuation arrived…</string>
+    <string name="usage_limit_cancel">Cancel auto-resume</string>
+    <string name="usage_limit_continuation">Automatic continuation</string>
+    <string name="usage_limit_cancel_detail">Keeps this conversation paused. Send a message to continue it yourself.</string>
+    <string name="usage_limit_status">Usage limit · resumes %1$s</string>
+    <string name="usage_limit_status_resuming">Resuming after usage limit</string>
+    <string name="usage_limit_notice_title">Usage limit reached</string>
+    <string name="usage_limit_notice_text">%1$s · Resumes %2$s</string>
+    <string name="usage_limit_setting">Automatically resume after provider usage limits</string>
+    <string name="usage_limit_setting_detail">When Claude Code or Codex stops a task at a usage limit, the desktop continues the same task once the limit resets. Turning this off cancels every pending resume.</string>
+</resources>

@@ -52,7 +52,7 @@ export const profileSchema = z.strictObject({
   autoAccept:z.boolean().default(false), unmeasuredFingerprint:z.string().max(128).default(''),
   acceptCategories:z.array(z.enum(['assertion',...categories])).max(9).default(['assertion','preference','decision','constraint','project_convention']),
   valuePrior:z.boolean().default(false), rerank:z.boolean().default(false), consolidation:z.boolean().default(false),
-  rerankMs:integer(25,500).default(300),deepRecallMs:integer(500,30000).default(15000), inputLimit:integer(256,32000).default(8000), outputLimit:integer(64,4096).default(2000),
+  rerankMs:integer(25,500).default(300),deepRecallMs:integer(500,30000).default(15000), inputLimit:integer(256,32000).default(8000), outputLimit:integer(64,16384).default(2000),
   timeoutMs:integer(1000,120000).default(60000), dailyInput:integer(0,10000000).default(100000),
   dailyOutput:integer(0,10000000).default(20000), dailyRequests:integer(0,10000).default(100),
   dailyCostMicros:integer(0,1000000000).nullable().default(null),

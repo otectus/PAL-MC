@@ -88,10 +88,10 @@ test('fixed interface dimensions use the shared scale', () => {
 
 for (const [id, palette] of Object.entries(palettes)) test(`${id} colours meet WCAG 2.2 AA on every surface they sit on (4.5:1 text, 3:1 boundaries)`, () => {
   const light = ['background', 'sidebar', 'surface', 'raised', 'approvalSurface', 'questionSurface', 'warningSurface', 'dangerSurface', 'questionBadge', 'permissionBadge', 'badgeSurface'];
-  const dark = ['input', 'selected', 'hoverRow', 'codeSurface', 'userBubble', 'disabled'];
+  const dark = ['input', 'selected', 'hoverRow', 'codeSurface', 'disabled'];
   // Composite translucent reading surfaces over pure white, the worst case for light ink.
   const rendered = { ...palette };
-  for (const token of ['strip', 'transcript']) {
+  for (const token of ['strip', 'transcript', 'nameplate']) {
     if (palette[token].length === 7) continue;
     const hex = palette[token], alpha = parseInt(hex.slice(1, 3), 16) / 255;
     rendered[token] = '#' + [3, 5, 7].map(offset =>
@@ -104,6 +104,11 @@ for (const [id, palette] of Object.entries(palettes)) test(`${id} colours meet W
     }
   };
   check(['text', 'muted', 'accentText', 'accent', 'success', 'danger', 'amber', 'warm'], light);
+  check(['assistantName', 'playerName'], ['nameplate']);
+  check(['userInk', 'userLink', 'userCode'], ['userBubble']);
+  check(['replyInk', 'replyLink', 'replyCode'], ['replyBubble']);
+  check(['userCode'], ['userSnippet']);
+  check(['replyCode'], ['replySnippet']);
   check(['white', 'hint', 'onDark'], [...dark, 'strip', 'transcript']);
   check(['cyan', 'gold', 'positive', 'negative'], ['codeSurface', 'transcript', 'selected', 'strip']);
   check(['onDark', 'hint', 'codeKeyword'], ['codeSurface']);
@@ -112,7 +117,7 @@ for (const [id, palette] of Object.entries(palettes)) test(`${id} colours meet W
   // foreground only. Its destructive button hovers on dangerBorder.
   const original = id.startsWith('Original/');
   check(['brightInk'], ['grass', 'grassHover', 'grassPressed', 'danger', original ? 'dangerBorder' : 'negative', 'error']);
-  check([original ? 'hint' : 'muted'], ['recent','hoverRow','userBubble']);
+  check([original ? 'hint' : 'muted'], ['recent','hoverRow']);
   check([original ? 'edge' : 'accent'], ['selected','recent','hoverRow'],3);
   // Original recessed inputs have a white lower lip and a black upper lip.
   // The outer edges sit against the light panel, the inner lip against the field.

@@ -92,6 +92,7 @@ import { WorkspaceHistory } from './workspace-history.ts';
 import { McpOAuth } from './mcp-oauth.ts';
 import { Setups } from './setups.ts';
 import { Specialists } from './specialists.ts';
+import { RemoteView } from './remote-view.ts';
 import { MinecraftWorkspaceService } from './minecraft/service.ts';
 import { mcpMinecraftToolDefinitions, mcpMinecraftToolNames } from './minecraft/tools.ts';
 import { validCapabilities, workbenchFamilies } from './tools/contracts.ts';
@@ -163,6 +164,8 @@ export class Core extends EventEmitter {
   minecraft!: MinecraftWorkspaceService;
   /** Broker-owned interactive terminals. */
   terminals!: TerminalService;
+  /** View desktop for owner PMC Mobile phones (remote-view.ts). */
+  remoteView!: RemoteView;
   /** One usage ledger for every client (usage.ts). */
   usage!: UsageLedger;
   /** Reviewed, versioned SKILL.md packages (skills.ts). */
@@ -207,6 +210,7 @@ export class Core extends EventEmitter {
   generations = new Map<string, number>();
   remoteAuthority?: (execution: RemoteExecution, session: Session) => boolean;
   remoteProfile?: (deviceId: string) => WorkingProfile | undefined;
+  remoteStatus: unknown = { enabled: false, connected: [] };
   private adapterRestricted = new Map<string, boolean>();
   factory: (s: Session, h: Hooks) => Adapter;
   modelLoader: (provider: Provider, host?: string) => Promise<ModelOption[]>; modelGenerations = new Map<Provider,number>();
@@ -345,6 +349,7 @@ export class Core extends EventEmitter {
     });
     this.workbench=new Workbench(this);
     this.terminals=new TerminalService(this.store);
+    this.remoteView=new RemoteView(this);
     this.usage=new UsageLedger(this);
     this.skills=new Skills(this);
     this.providerFiles=new ProviderFiles(this);
@@ -508,7 +513,7 @@ export class Core extends EventEmitter {
     if(end<text.length&&/[\uD800-\uDBFF]/.test(text[end-1]))end--;
     return {version:1,revision:p.revision,field:p.field,offset:p.offset,text:text.slice(p.offset,end),next:end<text.length?end:null};
   }
-  private snapshotData() { const credentials = this.credentials.status(); this.completions=this.completions.map(c=>{let message=this.store.messageById(c.message.id)||c.message;if(message.text.length>16000){let end=16000;if(/[\uD800-\uDBFF]/.test(message.text[end-1]))end--;message={...message,text:message.text.slice(0,end)+'\n\n[Long reply — open the conversation to read more.]',truncated:true} as RunCompletion['message'];}return{...c,message}});return { version: 1, revision:this.stateRevision, sessions: this.store.snapshotSessions(Object.values(this.attention).map(a=>a.sessionId)).map(session=>{const waiting=this.pings.waiting(session.id);return waiting?{...session,pendingUpdates:waiting}:session;}), sessionCount:this.store.sessionCount(),sessionCatalogRevision:this.store.catalogRevision,recoveryWarning:this.recovery.warning,recoveryPending:this.recovery.pending, power:this.power.snapshot(), folders:this.store.folders(), bookmarks:this.store.bookmarks(),navigation:this.store.get('navigation',{favorites:[],recents:[]}), settings: this.settings, telemetry: this.telemetry.status, webSearchCredentials:{perplexity:credentials.perplexity,google_search:credentials.google_search}, settingsRevision:this.store.get('settingsRevision','0'), personality: { defaultText: defaultPersonality, maxLength: personalityMaxLength }, behaviorPresets:this.presets.summary(), modelPull:this.localModels.snapshot(), collectionJob:this.collections.snapshot(), extensions:this.extensions.snapshot(), customTools:this.customTools.snapshot(), jobs:this.jobs.snapshot(), workbench:this.workbench.summary(), memory: this.memory.summary(), approvals: [...this.approvals.values()].map(a => a.value), completions: this.completions, companionReplies: this.companionReplies, capabilities: this.capabilities, providerTraits, providerOrder: [...providerIds], actions: actionDefinitions, timers: this.store.timers(), activity: this.store.activities(), panels: {...this.panels}, attention: structuredClone(this.attention) }; }
+  private snapshotData() { const credentials = this.credentials.status(); this.completions=this.completions.map(c=>{let message=this.store.messageById(c.message.id)||c.message;if(message.text.length>16000){let end=16000;if(/[\uD800-\uDBFF]/.test(message.text[end-1]))end--;message={...message,text:message.text.slice(0,end)+'\n\n[Long reply — open the conversation to read more.]',truncated:true} as RunCompletion['message'];}return{...c,message}});return { version: 1, revision:this.stateRevision, sessions: this.store.snapshotSessions(Object.values(this.attention).map(a=>a.sessionId)).map(session=>{const waiting=this.pings.waiting(session.id);return waiting?{...session,pendingUpdates:waiting}:session;}), sessionCount:this.store.sessionCount(),sessionCatalogRevision:this.store.catalogRevision,recoveryWarning:this.recovery.warning,recoveryPending:this.recovery.pending, power:this.power.snapshot(), folders:this.store.folders(), bookmarks:this.store.bookmarks(),navigation:this.store.get('navigation',{favorites:[],recents:[]}), settings: this.settings, telemetry: this.telemetry.status, webSearchCredentials:{perplexity:credentials.perplexity,google_search:credentials.google_search}, settingsRevision:this.store.get('settingsRevision','0'), remote: this.remoteStatus, personality: { defaultText: defaultPersonality, maxLength: personalityMaxLength }, behaviorPresets:this.presets.summary(), modelPull:this.localModels.snapshot(), collectionJob:this.collections.snapshot(), extensions:this.extensions.snapshot(), customTools:this.customTools.snapshot(), jobs:this.jobs.snapshot(), workbench:this.workbench.summary(), memory: this.memory.summary(), approvals: [...this.approvals.values()].map(a => a.value), completions: this.completions, companionReplies: this.companionReplies, capabilities: this.capabilities, providerTraits, providerOrder: [...providerIds], actions: actionDefinitions, timers: this.store.timers(), activity: this.store.activities(), panels: {...this.panels}, attention: structuredClone(this.attention) }; }
   settingsFor(id: string): Settings {
     const session = this.store.session(id), execution = session.remote;
     if (execution && (!this.remoteAuthority?.(execution, session) || lapsed(execution))) throw remoteError('AUTH_REVOKED', 'Remote authority expired or was revoked. Detach locally to continue.');
@@ -2521,6 +2526,7 @@ export class Core extends EventEmitter {
     if (this.stateTimer) { clearTimeout(this.stateTimer); this.stateTimer=undefined; }
     for (const session of this.store.sessions()) this.sendQueue.cancel(session.id, 'PAL closed before sending');
     await this.telemetry.close();
+    this.remoteView.end();
     await this.terminals.closeAll();
     this.collections.closeWatchers();
     this.providerBridge.close();this.jobs.cancelAll();await this.workbench.close();this.workflows.close();this.utilities.close();this.localModels.cancel();this.collections.cancel();this.packages.close();await this.extensions.close().catch(error=>this.emit('notice',{kind:'error',text:error.message}));this.oauth.close();await this.power.close();

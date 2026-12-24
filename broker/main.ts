@@ -5,6 +5,7 @@ import { chmod, unlink, lstat, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { socketPath, paths, privateDir, ensureUserPath } from './paths.ts';
 import { Core } from './core.ts';
+import { MobileGateway } from './remote/server.ts';
 import { JsonLines } from './wire.ts';
 import { Fanout } from './fanout.ts';
 import type { FanoutClient } from './fanout.ts';
@@ -51,6 +52,7 @@ const sanitizeStartupError = (error: unknown) =>
   String(error instanceof Error ? error.message : error || 'Unknown error').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240);
 
 const core = new Core(), fanout = new Fanout<net.Socket>(), clients = fanout.clients as Set<Client>;
+const mobile = new MobileGateway(core);
 const send = (client: Client, data: unknown) => fanout.send(client, data);
 
 let closing = false;
@@ -89,7 +91,9 @@ const server = net.createServer(socket => {
       if (m.method === 'ping') { send(client,{id:m.id,result:{}}); return; }
       if (['ui.toggle','ui.expand'].includes(m.method)&&![...clients].some(c=>c.role==='ui')){send(client,{id:m.id,error:{message:'PAL interface is not running'}});return;}
       if (m.method.startsWith('memory.') && Buffer.byteLength(JSON.stringify(m)) > 1024*1024) { send(client,{id:m.id,error:{code:'INVALID_ARGUMENT',message:'Memory frame exceeds 1 MiB'}}); return; }
-      const work = core.rpc(m.method, m.params);
+      const work = m.method.startsWith('remote.')
+        ? core.withMutation(() => mobile.local(m.method, m.params))
+        : core.rpc(m.method, m.params);
       void work.then((result: unknown) => send(client, { id: m.id, result }), (error: any) => send(client, { id: m.id, error: { code: error.code || 'INVALID_ARGUMENT', message: error.message } }));
     }); } catch { socket.destroy(); }
   });
@@ -109,6 +113,8 @@ async function closeOwnedWork(){
   try{
     await Promise.race([
       (async()=>{
+        await mobile.close();
+        if(mobile.unsettled)problems.push(`${mobile.unsettled} phone operation${mobile.unsettled===1?' was':'s were'} still running; ${mobile.unsettled===1?'its':'their'} outcome was not confirmed.`);
         await core.close();
       })(),
       new Promise((_,reject)=>{deadline=setTimeout(()=>reject(new Error('Shutdown deadline reached; memory/provider termination was not confirmed.')),10000);})
@@ -227,6 +233,8 @@ if (startupError) {
   if (!closing) {
     // Pending continuations after a provider usage limit resume now; no client is needed.
     core.quota.start();
+    // Start the opt-in PMC Mobile gateway if paired devices are enabled.
+    void mobile.start().catch(() => {});
     // What the person chose to run with PAL; nothing unless they did.
     void core.services.autostart().catch(() => {});
     void core.detect().catch((error: unknown) => {

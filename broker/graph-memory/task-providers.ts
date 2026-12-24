@@ -3,6 +3,7 @@ import { providerTokens } from '../provider-codecs/streaming.ts';
 import { claudeRules } from '../claude-models.ts';
 import { taskOutput } from '../provider-completion.ts';
 import { apiJson, apiTextRequest, type ApiAccess } from '../api-providers.ts';
+import { HttpStatusError } from '../http-retry.ts';
 import type { CompatibleEndpoint } from '../types.ts';
 import { isCloudModel } from '../ollama.ts';
 import { emptyCapabilities, type ProviderTaskResponse, type ResolvedTaskRoute, type StructuredTaskRequest, type TaskModelCapabilities, type TaskOutputMode, type TaskProviderAdapter } from './task-models.ts';
@@ -46,12 +47,12 @@ function openAiBody(route: DispatchRoute, request: StructuredTaskRequest<unknown
 }
 
 function parseOpenAi(result: any, fallbackModel: string): ProviderTaskResponse {
-  if (result.status !== 'completed') return { text: '', finish: result.status === 'incomplete' ? finish(result.incomplete_details?.reason || 'incomplete') : 'transport_error', model: result.model || fallbackModel };
+  const usage = providerTokens(result.usage);
+  if (result.status !== 'completed') return { text: '', finish: result.status === 'incomplete' ? finish(result.incomplete_details?.reason || 'incomplete') : 'transport_error', model: result.model || fallbackModel, usage };
   const content = (Array.isArray(result.output) ? result.output : []).filter((item: any) => item?.type === 'message' && item.role === 'assistant').flatMap((item: any) => Array.isArray(item.content) ? item.content : []);
-  if (content.some((item: any) => item?.type === 'refusal')) return { text: '', finish: 'refusal', model: result.model || fallbackModel };
+  if (content.some((item: any) => item?.type === 'refusal')) return { text: '', finish: 'refusal', model: result.model || fallbackModel, usage };
   const text = content.filter((item: any) => item?.type === 'output_text').map((item: any) => String(item.text ?? '')).join('');
-  return { text, finish: text ? 'complete' : 'transport_error', model: result.model || fallbackModel,
-    usage: providerTokens(result.usage) };
+  return { text, finish: text ? 'complete' : 'transport_error', model: result.model || fallbackModel, usage };
 }
 
 class OpenAiTaskAdapter implements TaskProviderAdapter {
@@ -87,15 +88,31 @@ class AnthropicTaskAdapter implements TaskProviderAdapter {
 
 class GoogleTaskAdapter implements TaskProviderAdapter {
   readonly id = 'google';
+  private noThinkingConfig = new Set<string>();
   describe() { return capabilities({ json_schema: 'supported', json_object: 'supported' }); }
   async generate(route: DispatchRoute, request: StructuredTaskRequest<unknown>, mode: TaskOutputMode, repair: boolean, signal: AbortSignal, beforeNetworkAttempt: () => Promise<void>): Promise<ProviderTaskResponse> {
-    const generationConfig: any = { maxOutputTokens: request.maxOutputTokens };
-    if (mode === 'json_schema') Object.assign(generationConfig, { responseMimeType: 'application/json', responseJsonSchema: request.jsonSchema });
-    else if (mode === 'json_object') generationConfig.responseMimeType = 'application/json';
-    const id = encodeURIComponent(route.modelId.replace(/^models\//u, ''));
-    const result = await apiJson('google', apiAccess(route), `models/${id}:generateContent`, {
-      systemInstruction: { parts: [{ text: systemContent(request, mode) }] }, contents: [{ role: 'user', parts: [{ text: repairInput(request, repair) }] }], generationConfig,
-    }, signal, {}, 2 * 1024 * 1024, beforeNetworkAttempt);
+    const modelName = route.modelId.replace(/^models\//u, '');
+    const useThinking = /^gemini-[34](?:[.-]|$)/iu.test(modelName) && !this.noThinkingConfig.has(modelName);
+    const buildBody = (withThinking: boolean) => {
+      const generationConfig: any = { maxOutputTokens: request.maxOutputTokens };
+      if (withThinking) generationConfig.thinkingConfig = { thinkingLevel: 'low' };
+      if (mode === 'json_schema') Object.assign(generationConfig, { responseMimeType: 'application/json', responseJsonSchema: request.jsonSchema });
+      else if (mode === 'json_object') generationConfig.responseMimeType = 'application/json';
+      return {
+        systemInstruction: { parts: [{ text: systemContent(request, mode) }] },
+        contents: [{ role: 'user', parts: [{ text: repairInput(request, repair) }] }],
+        generationConfig,
+      };
+    };
+    const id = encodeURIComponent(modelName);
+    let result: any;
+    try {
+      result = await apiJson('google', apiAccess(route), `models/${id}:generateContent`, buildBody(useThinking), signal, {}, 2 * 1024 * 1024, beforeNetworkAttempt);
+    } catch (error) {
+      if (!(useThinking && error instanceof HttpStatusError && error.status === 400)) throw error;
+      result = await apiJson('google', apiAccess(route), `models/${id}:generateContent`, buildBody(false), signal, {}, 2 * 1024 * 1024, beforeNetworkAttempt);
+      this.noThinkingConfig.add(modelName);
+    }
     const candidate = result.candidates?.[0], reason = candidate?.finishReason;
     const text = (candidate?.content?.parts ?? []).filter((part: any) => !part?.thought && typeof part?.text === 'string').map((part: any) => part.text).join('');
     const state = reason === 'STOP' ? 'complete' : reason === 'MAX_TOKENS' ? 'output_limit' : ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST'].includes(reason) ? 'content_filter' : 'transport_error';
@@ -105,10 +122,9 @@ class GoogleTaskAdapter implements TaskProviderAdapter {
 }
 
 function parseCompatibleChat(result: any, fallbackModel: string): ProviderTaskResponse {
-  const choice = result.choices?.[0], message = choice?.message;
-  if (message?.refusal) return { text: '', finish: 'refusal', model: result.model || fallbackModel };
-  return { text: typeof message?.content === 'string' ? message.content : '', finish: finish(choice?.finish_reason), model: result.model || fallbackModel,
-    usage: providerTokens(result.usage) };
+  const choice = result.choices?.[0], message = choice?.message, usage = providerTokens(result.usage);
+  if (message?.refusal) return { text: '', finish: 'refusal', model: result.model || fallbackModel, usage };
+  return { text: typeof message?.content === 'string' ? message.content : '', finish: finish(choice?.finish_reason), model: result.model || fallbackModel, usage };
 }
 
 class CompatibleTaskAdapter implements TaskProviderAdapter {

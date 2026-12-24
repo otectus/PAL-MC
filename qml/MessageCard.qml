@@ -79,26 +79,61 @@ Rectangle {
     Accessible.description: card.collapsed ? "Collapsed. Expand to read the full message." : ""
     HoverHandler { id:cardHover }
     clip: true
-    color: message.role === "user" && !palNote ? Theme.userBubble : verticalViewport ? Theme.transparent : Theme.transcript
+    readonly property bool player: message.role === "user" && !palNote
+    readonly property bool record: message.role === "tool" || workbench
+    readonly property color messageInk: record ? Theme.text : player ? Theme.userInk : Theme.replyInk
+    readonly property int portraitGutter: avatar.width + (compact ? Theme.space2 : Theme.space3)
+    color: verticalViewport ? Theme.transparent : Theme.transcript
     radius: Theme.radiusCard
-    Image {
-        x: Theme.space3; y: Theme.space4
-        width: Theme.toolbarHeight
-        height: width
-        source: Theme.art + (card.message.role === "user" && !card.palNote ? "star" :
-                            card.message.role === "tool" || card.workbench ? "settings" : "pal-robot") + ".png"
-        fillMode: Image.PreserveAspectFit
-        smooth: card.message.role === "assistant" || card.palNote
-        mipmap: smooth
-        Accessible.ignored: true
+    implicitHeight: Math.max(avatar.height, contents.implicitHeight) + Theme.space1
+    Rectangle {
+        id: avatar
+        objectName: "messageAvatar_" + card.ownerId
+        width: card.compact ? Theme.toolbarHeight : Theme.messageAvatar
+        height: width; radius: width / 2
+        x: card.player ? card.width - width : 0
+        color: Theme.nameplate
+        border.width: Theme.hairline; border.color: Theme.avatarEdge
+        Image {
+            anchors.fill: parent; anchors.margins: card.player || card.record ? Theme.space2 : Theme.space1
+            source: Theme.art + (card.player ? "star" : card.record ? "settings" : "pal-robot") + ".png"
+            fillMode: Image.PreserveAspectFit
+            smooth: !card.player && !card.record
+            mipmap: smooth
+            Accessible.ignored: true
+        }
     }
-    implicitHeight: contents.implicitHeight+(card.compact?Theme.space5:Theme.space6)
     ColumnLayout {
-        id:contents;anchors.fill:parent;anchors.margins:card.compact?Theme.space3:Theme.space4;anchors.leftMargin:Theme.rowDetailHeight;spacing:card.compact?Theme.space2:Theme.space3
+        id: contents
+        x: card.player ? 0 : card.portraitGutter
+        width: Math.max(0, card.width - card.portraitGutter)
+        spacing: Theme.space1
         RowLayout {
-            spacing:Theme.space1
-            Rectangle { visible:card.palNote||card.workbench||card.message.role==="tool";Layout.preferredWidth:Theme.statusDot;Layout.preferredHeight:Theme.statusDot;radius: Theme.radiusChip;color:card.noProgress?Theme.gold:Theme.cyan }
-            Text { objectName:"messageAuthor";text:card.workbench ? "Workbench" : card.delegation ? App.assistantName+" · Delegation update" : card.continuation ? App.assistantName+" · Automatic continuation" : card.message.role==="user" ? "You" : card.noProgress ? "No progress detected" : card.message.role==="tool" ? "Tool activity" : App.assistantName;elide:Text.ElideRight;textFormat:Text.PlainText;color:card.message.role==="user"&&!card.palNote?Theme.gold:Theme.cyan;font.family:Theme.font;font.pixelSize:Theme.navSize;font.weight:Font.DemiBold;Layout.fillWidth:true;Layout.minimumWidth:0 }
+            Layout.fillWidth: true; Layout.minimumWidth: 0
+            layoutDirection: card.player ? Qt.RightToLeft : Qt.LeftToRight
+            spacing: Theme.space1
+            Rectangle {
+                objectName: "messageTag_" + card.ownerId
+                Layout.minimumWidth: 0
+                implicitWidth: author.implicitWidth + 2 * Theme.space2
+                implicitHeight: author.implicitHeight + Theme.space1
+                color: Theme.nameplate
+                radius: Theme.radiusChip
+                Text {
+                    id: author; objectName: "messageAuthor"
+                    anchors.fill: parent; anchors.leftMargin: Theme.space2; anchors.rightMargin: Theme.space2
+                    verticalAlignment: Text.AlignVCenter
+                    text: card.workbench ? qsTr("Workbench")
+                        : card.delegation ? App.assistantName + qsTr(" · Delegation update")
+                        : card.continuation ? App.assistantName + qsTr(" · Automatic continuation")
+                        : card.player ? qsTr("You") : card.noProgress ? qsTr("No progress detected")
+                        : card.record ? qsTr("Tool activity") : App.assistantName
+                    elide: Text.ElideRight; textFormat: Text.PlainText
+                    color: card.player || card.noProgress ? Theme.playerName : Theme.assistantName
+                    font.family: Theme.heading; font.pixelSize: Theme.messageTag
+                    font.weight: Theme.typography === "Modern" ? Font.DemiBold : Font.Normal
+                }
+            }
             CButton{objectName:"noProgressStop";visible:card.noProgress&&card.message.sessionId===App.selectedId&&["starting","working","waiting"].indexOf(App.session.status)>=0;danger:true;text:"Stop";implicitHeight:Theme.compactHeight;help:"Stop this turn";enabled:App.connected;onClicked:App.rpc("session.stop",{id:card.message.sessionId})}
             CButton {
                 id:foldButton
@@ -111,156 +146,194 @@ Rectangle {
             }
             CButton{id:copyButton;objectName:"copyMessage_"+card.message.id;text:"";iconName:"copy";quiet:true;onDark:true;implicitHeight:Theme.compactHeight;implicitWidth:Theme.compactHeight;opacity:cardHover.hovered||activeFocus||foldButton.activeFocus||actionsButton.activeFocus?1:0;help:"Copy message";Accessible.name:"Copy message";onClicked:card.copyMessage()}
             CButton{id:actionsButton;objectName:"messageActions_"+card.message.id;text:"";iconName:"more";quiet:true;onDark:true;implicitHeight:Theme.compactHeight;implicitWidth:Theme.compactHeight;opacity:cardHover.hovered||activeFocus||foldButton.activeFocus||copyButton.activeFocus?1:0;help:"More message actions";Accessible.name:"Message actions";onClicked:card.openActions(body.cursorPosition,this,0,height)}
+            Item { Layout.fillWidth: true }
         }
-        Text { visible:card.collapsed;text:card.displayText.slice(0, 240).trim().split("\n")[0];color:Theme.hint;Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:Theme.secondary }
-        Flickable {
-            id:messageViewport;objectName:"messageViewport_"+card.message.id
-            visible:!card.collapsed
-            Layout.fillWidth:true;Layout.minimumWidth:0
-            implicitHeight:body.implicitHeight+(contentWidth>width?Theme.minimumTarget:0)
-            contentWidth:Math.max(width,body.contentWidth);contentHeight:height
-            flickableDirection:Flickable.HorizontalFlick;clip:true
-            interactive: contentWidth > width
-            boundsBehavior: Flickable.StopAtBounds
-            Component.onCompleted: App.routeMessageWheel(messageViewport)
-            onWidthChanged:body.overflowWidth=0
-            ScrollBar.horizontal:CScrollBar {}
-            // Qt Quick does not paint QTextBlock backgrounds on every renderer.
-            // Anchor the inset to the text layout so copying and selection stay native.
-            Repeater {
-                model: body.formattedMessageId === card.message.id ? body.codeHeaders : []
-                Rectangle {
-                    required property var modelData
-                    readonly property bool valid: modelData.lastLine <= body.length
-                    readonly property rect last: valid ? body.positionToRectangle(modelData.lastLine) : Qt.rect(0,0,0,0)
-                    x: messageViewport.contentX
-                    y: valid ? body.positionToRectangle(modelData.position).y : 0
-                    width: messageViewport.width
-                    height: Math.max(0, last.y + last.height - y + Theme.space1)
-                    color: Theme.codeSurface
-                    border.color: Theme.userBubbleBorder
-                    visible: valid
-                }
+        Rectangle {
+            id: bubble
+            objectName: "messageBubble_" + card.ownerId
+            readonly property int inset: card.compact ? Theme.space3 : Theme.space4
+            readonly property int verticalInset: card.compact ? Theme.space2 : Theme.space3
+            // Lay out the document once at the available width. Fit the bubble to the
+            // longest rendered line without changing line breaks as a reply streams.
+            readonly property real textWidth: Math.max(0, contents.width - 2 * inset)
+            readonly property bool fullWidth: card.collapsed || body.codeHeaders.length > 0 || body.effectiveHorizontalAlignment !== TextEdit.AlignLeft
+            Layout.fillWidth: true; Layout.minimumWidth: 0
+            Layout.maximumWidth: fullWidth ? contents.width : Math.ceil(body.contentWidth) + 2 * inset + Theme.space1
+            Layout.alignment: card.player ? Qt.AlignRight : Qt.AlignLeft
+            implicitHeight: (card.collapsed ? preview.implicitHeight : messageViewport.implicitHeight) + 2 * verticalInset
+            color: card.record ? Theme.raised : card.player ? Theme.userBubble : Theme.replyBubble
+            radius: Theme.bubbleRadius
+            topLeftRadius: card.player ? radius : Theme.space1
+            topRightRadius: card.player ? Theme.space1 : radius
+            // A stepped speech tail points toward the speaker without covering the text.
+            Item {
+                visible: !card.record
+                width: Theme.space2; height: width
+                x: card.player ? bubble.width : -width
+                y: Theme.space2
+                Rectangle { width: parent.width; height: Theme.space1; color: bubble.color }
+                Rectangle { x: card.player ? 0 : Theme.space1; y: Theme.space1; width: Theme.space1; height: width; color: bubble.color }
             }
-            TextArea {
-                id:body;objectName:"messageBody_"+card.message.id
-                property bool formatting:false
-                property real overflowWidth:0
-                property var codeHeaders: []
-                property string formattedMessageId: ""
-                function expandForOverflow(){if(contentWidth>width+1)overflowWidth=Math.ceil(contentWidth)}
-                function scheduleFormat(){
-                    if(card.message.role==="tool"||card.workbench){formatTimer.stop();codeHeaders=[];return}
-                    if(card.hostVisible&&!card.collapsed&&!formatTimer.running)formatTimer.start()
-                }
-                // Prose is formatted to the visible width; only code and tables reach past it.
-                function formatDocument(){
-                    // A deferred call can run after its window (and App) is gone.
-                    if(formatting||typeof App==="undefined"||!card.hostVisible)return
-                    if(card.message.role==="tool"||card.workbench){codeHeaders=[];return}
-                    formatting=true
-                    codeHeaders=App.formatMessage(textDocument,Math.min(messageViewport.width, Theme.readingWidth),Theme.space2,Theme.compactHeight,Theme.bodyLeading,messageViewport.width,Theme.codeSize)||[]
-                    formattedMessageId = card.message.id
-                    formatting=false
-                }
-                // QTextDocument emits textChanged for block-format edits too. Those edits are this
-                // formatter's output, not new Markdown; scheduling them created a perpetual 32 ms loop.
-                onTextChanged:if(!formatting){overflowWidth=0;scheduleFormat()}
-                onWidthChanged:scheduleFormat()
-                onContentWidthChanged:Qt.callLater(expandForOverflow)
-                Component.onCompleted:scheduleFormat()
-                // The item must cover the table so Qt paints columns reached by scrolling.
-                width:Math.max(messageViewport.width,overflowWidth)
-                text:card.conversational ? Format.render(card.displayText,card.foldedCode) : card.displayText
-                // Long URLs and paths break where they must instead of widening the message. Table
-                // columns still keep their longest word, so a table too wide for the view scrolls.
-                readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap
-                textFormat:card.message.role==="tool"||card.workbench?TextEdit.PlainText:TextEdit.MarkdownText
-                color:Theme.onDark;selectionColor:Theme.selectionFill;selectedTextColor:Theme.selectionInk
-                font.pixelSize:Theme.message;font.family:card.message.role==="tool"?Theme.mono:Theme.bodyFont
-                padding:0;background:null
-                palette.link:Theme.cyan
-                baseUrl:"file://"+card.directory+"/"
-                onLinkActivated:link=>App.openMessageLink(link,card.directory)
-                TapHandler {
-                    acceptedButtons: Qt.RightButton
-                    onTapped: point => card.openActions(body.positionAt(point.position.x, point.position.y), body, point.position.x, point.position.y)
-                }
-                Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) {
-                        card.openActions(body.cursorPosition, body, body.cursorRectangle.x, body.cursorRectangle.y + body.cursorRectangle.height)
-                        event.accepted = true
+            Text {
+                id: preview
+                visible: card.collapsed
+                x: bubble.inset; y: bubble.verticalInset
+                width: Math.max(0, bubble.width - 2 * bubble.inset)
+                text: card.displayText.slice(0, 240).trim().split("\n")[0]
+                color: card.messageInk; textFormat: Text.PlainText
+                elide: Text.ElideRight; font.family: Theme.bodyFont; font.pixelSize: Theme.message
+            }
+            Flickable {
+                id: messageViewport; objectName: "messageViewport_" + card.ownerId
+                visible: !card.collapsed
+                x: bubble.inset; y: bubble.verticalInset
+                width: Math.max(0, bubble.width - 2 * bubble.inset)
+                implicitHeight: body.implicitHeight + (contentWidth > width ? Theme.minimumTarget : 0)
+                contentWidth:Math.max(width,body.contentWidth);contentHeight:height
+                flickableDirection:Flickable.HorizontalFlick;clip:true
+                interactive: contentWidth > width
+                boundsBehavior: Flickable.StopAtBounds
+                Component.onCompleted: App.routeMessageWheel(messageViewport)
+                ScrollBar.horizontal:CScrollBar {}
+                // Qt Quick does not paint QTextBlock backgrounds on every renderer.
+                // Anchor the inset to the text layout so copying and selection stay native.
+                Repeater {
+                    model: body.formattedMessageId === card.message.id ? body.codeHeaders : []
+                    Rectangle {
+                        required property var modelData
+                        readonly property bool valid: modelData.lastLine <= body.length
+                        readonly property rect last: valid ? body.positionToRectangle(modelData.lastLine) : Qt.rect(0,0,0,0)
+                        x: messageViewport.contentX
+                        y: valid ? body.positionToRectangle(modelData.position).y : 0
+                        width: messageViewport.width
+                        height: Math.max(0, last.y + last.height - y + Theme.space1)
+                        color: Theme.codeSurface
+                        border.color: Theme.userBubbleBorder
+                        visible: valid
                     }
                 }
-                CTip { visible: body.hoveredLink.length > 0; text: body.hoveredLink }
-                Timer { id:formatTimer;interval:32;onTriggered:body.formatDocument() }
-            }
-            Repeater {
-                // A recycled delegate can still hold fence positions from the previous message.
-                model: body.formattedMessageId === card.message.id ? body.codeHeaders : []
-                Rectangle {
-                    id:codeHeader
-                    readonly property string language: (modelData.language||"").split(/\s+/)[0]
-                    readonly property string filename: Format.filename(modelData.language||"",language)
-                    readonly property bool folded: !!card.foldedCode[index]
-                    function source() { return card.foldedCode[index] || App.messageCodeAt(body.textDocument,modelData.position) }
-                    required property var modelData
-                    required property int index
-                    readonly property bool validPosition: Number.isFinite(Number(modelData.position)) && Number(modelData.position) >= 0 && Number(modelData.position) <= body.length
-                    readonly property rect codePosition: validPosition ? body.positionToRectangle(Number(modelData.position)) : Qt.rect(0,0,0,0)
-                    readonly property real headerY: codePosition.y - Theme.compactHeight
-                    x: messageViewport.contentX
-                    y: headerY
-                    z: 2
-                    width: messageViewport.width
-                    height: Theme.compactHeight
-                    visible: validPosition && card.codeHeaderVisible(headerY,height)
-                    clip: true
-                    color: Theme.original ? Theme.selected : Theme.raised
-                    border.color: Theme.line
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.space2
-                        spacing: Theme.space2
-                        Text {
-                            objectName: "codeFenceLanguage_" + card.message.id + "_" + index
-                            Layout.fillWidth: true
-                            text: (modelData.language || qsTr("Code")) + (["diff","patch"].includes(codeHeader.language) ? "  "+Format.counts(codeHeader.source()) : "")
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            color: Theme.white
-                            font.family: Theme.mono
-                            font.pixelSize: Theme.original ? Theme.codeSize : Theme.caption
+                TextArea {
+                    id:body;objectName:"messageBody_"+card.message.id
+                    property bool formatting:false
+                    property real overflowWidth:0
+                    readonly property real wrapWidth: bubble.textWidth
+                    onWrapWidthChanged: overflowWidth = 0
+                    property var codeHeaders: []
+                    property string formattedMessageId: ""
+                    function expandForOverflow(){if(contentWidth>width+1)overflowWidth=Math.ceil(contentWidth)}
+                    function scheduleFormat(){
+                        if(card.message.role==="tool"||card.workbench){formatTimer.stop();codeHeaders=[];return}
+                        if(card.hostVisible&&!card.collapsed&&!formatTimer.running)formatTimer.start()
+                    }
+                    // Prose is formatted to the visible width; only code and tables reach past it.
+                    function formatDocument(){
+                        // A deferred call can run after its window (and App) is gone.
+                        if(formatting||typeof App==="undefined"||!card.hostVisible)return
+                        if(card.message.role==="tool"||card.workbench){codeHeaders=[];return}
+                        formatting=true
+                        codeHeaders=App.formatMessage(textDocument,Math.min(wrapWidth, Theme.readingWidth),Theme.space2,Theme.compactHeight,Theme.bodyLeading,wrapWidth,Theme.codeSize,card.player)||[]
+                        formattedMessageId = card.message.id
+                        formatting=false
+                    }
+                    // QTextDocument emits textChanged for block-format edits too. Those edits are this
+                    // formatter's output, not new Markdown; scheduling them created a perpetual 32 ms loop.
+                    onTextChanged:if(!formatting){overflowWidth=0;scheduleFormat()}
+                    onWidthChanged:scheduleFormat()
+                    onContentWidthChanged:Qt.callLater(expandForOverflow)
+                    Component.onCompleted:scheduleFormat()
+                    // The item must cover the table so Qt paints columns reached by scrolling.
+                    width:Math.max(wrapWidth,overflowWidth)
+                    text:card.conversational ? Format.render(card.displayText,card.foldedCode) : card.displayText
+                    // Long URLs and paths break where they must instead of widening the message. Table
+                    // columns still keep their longest word, so a table too wide for the view scrolls.
+                    readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap
+                    textFormat:card.message.role==="tool"||card.workbench?TextEdit.PlainText:TextEdit.MarkdownText
+                    color:card.messageInk;selectionColor:Theme.selectionFill;selectedTextColor:Theme.selectionInk
+                    font.pixelSize:Theme.message;font.family:card.message.role==="tool"?Theme.mono:Theme.bodyFont
+                    padding:0;background:null
+                    palette.link: card.player ? Theme.userLink : Theme.replyLink
+                    baseUrl:"file://"+card.directory+"/"
+                    onLinkActivated:link=>App.openMessageLink(link,card.directory)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: point => card.openActions(body.positionAt(point.position.x, point.position.y), body, point.position.x, point.position.y)
+                    }
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) {
+                            card.openActions(body.cursorPosition, body, body.cursorRectangle.x, body.cursorRectangle.y + body.cursorRectangle.height)
+                            event.accepted = true
                         }
-                        CButton {
-                            quiet:true; onDark:true; implicitWidth:Theme.compactHeight; implicitHeight:Theme.compactHeight
-                            iconName:codeHeader.folded?"chevron":"down"
-                            help:codeHeader.folded?"Expand code":"Collapse code"
-                            onClicked:card.toggleCode(codeHeader.index,codeHeader.source())
-                        }
-                        CButton {
-                            objectName:"openCodeFence_"+card.message.id+"_"+codeHeader.index
-                            quiet:true; onDark:true; implicitWidth:Theme.compactHeight; implicitHeight:Theme.compactHeight
-                            iconName:"expand"; help:"Open code with wrapping and line numbers"
-                            onClicked:viewer.show(codeHeader.source(),codeHeader.language,codeHeader.filename)
-                        }
-                        CButton {
-                            visible:codeHeader.width>Theme.compactPane; quiet:true; onDark:true; implicitHeight:Theme.compactHeight
-                            text:"Save"; help:"Save code to a file"
-                            onClicked:App.saveTextAs(codeHeader.filename,codeHeader.source())
-                        }
-                        CButton {
-                            quiet:true; onDark:true
-                            objectName: "copyCodeFence_" + card.message.id + "_" + index
-                            Layout.preferredWidth: codeHeader.width>Theme.compactPane ? Theme.thumbWidth : Theme.compactHeight
-                            Layout.preferredHeight: Theme.compactHeight
-                            implicitWidth: Theme.compactHeight
-                            implicitHeight: Theme.compactHeight
-                            text: codeHeader.width>Theme.compactPane ? qsTr("Copy") : ""
-                            iconName: "copy"
-                            help: qsTr("Copy code block")
-                            Accessible.name: help
-                            onClicked: App.copy(codeHeader.source())
+                    }
+                    CTip { visible: body.hoveredLink.length > 0; text: body.hoveredLink }
+                    Timer { id:formatTimer;interval:32;onTriggered:body.formatDocument() }
+                }
+                Repeater {
+                    // A recycled delegate can still hold fence positions from the previous message.
+                    model: body.formattedMessageId === card.message.id ? body.codeHeaders : []
+                    Rectangle {
+                        id:codeHeader
+                        readonly property string language: (modelData.language||"").split(/\s+/)[0]
+                        readonly property string filename: Format.filename(modelData.language||"",language)
+                        readonly property bool folded: !!card.foldedCode[index]
+                        function source() { return card.foldedCode[index] || App.messageCodeAt(body.textDocument,modelData.position) }
+                        required property var modelData
+                        required property int index
+                        readonly property bool validPosition: Number.isFinite(Number(modelData.position)) && Number(modelData.position) >= 0 && Number(modelData.position) <= body.length
+                        readonly property rect codePosition: validPosition ? body.positionToRectangle(Number(modelData.position)) : Qt.rect(0,0,0,0)
+                        readonly property real headerY: codePosition.y - Theme.compactHeight
+                        x: messageViewport.contentX
+                        y: headerY
+                        z: 2
+                        width: messageViewport.width
+                        height: Theme.compactHeight
+                        visible: validPosition && card.codeHeaderVisible(headerY,height)
+                        clip: true
+                        color: Theme.original ? Theme.selected : Theme.raised
+                        border.color: Theme.line
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.space2
+                            spacing: Theme.space2
+                            Text {
+                                objectName: "codeFenceLanguage_" + card.message.id + "_" + index
+                                Layout.fillWidth: true
+                                text: (modelData.language || qsTr("Code")) + (["diff","patch"].includes(codeHeader.language) ? "  "+Format.counts(codeHeader.source()) : "")
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: Theme.white
+                                font.family: Theme.mono
+                                font.pixelSize: Theme.original ? Theme.codeSize : Theme.caption
+                            }
+                            CButton {
+                                quiet:true; onDark:true; implicitWidth:Theme.compactHeight; implicitHeight:Theme.compactHeight
+                                iconName:codeHeader.folded?"chevron":"down"
+                                help:codeHeader.folded?"Expand code":"Collapse code"
+                                onClicked:card.toggleCode(codeHeader.index,codeHeader.source())
+                            }
+                            CButton {
+                                objectName:"openCodeFence_"+card.message.id+"_"+codeHeader.index
+                                quiet:true; onDark:true; implicitWidth:Theme.compactHeight; implicitHeight:Theme.compactHeight
+                                iconName:"expand"; help:"Open code with wrapping and line numbers"
+                                onClicked:viewer.show(codeHeader.source(),codeHeader.language,codeHeader.filename)
+                            }
+                            CButton {
+                                visible:codeHeader.width>Theme.compactPane; quiet:true; onDark:true; implicitHeight:Theme.compactHeight
+                                text:"Save"; help:"Save code to a file"
+                                onClicked:App.saveTextAs(codeHeader.filename,codeHeader.source())
+                            }
+                            CButton {
+                                quiet:true; onDark:true
+                                objectName: "copyCodeFence_" + card.message.id + "_" + index
+                                Layout.preferredWidth: codeHeader.width>Theme.compactPane ? Theme.thumbWidth : Theme.compactHeight
+                                Layout.preferredHeight: Theme.compactHeight
+                                implicitWidth: Theme.compactHeight
+                                implicitHeight: Theme.compactHeight
+                                text: codeHeader.width>Theme.compactPane ? qsTr("Copy") : ""
+                                iconName: "copy"
+                                help: qsTr("Copy code block")
+                                Accessible.name: help
+                                onClicked: App.copy(codeHeader.source())
+                            }
                         }
                     }
                 }

@@ -22,7 +22,20 @@ QtObject {
         selected: "#22383D",
         codeSurface: "#101216",
         codeKeyword: "#D19E77",
-        userBubble: "#202831",
+        userBubble: "#195336",
+        userInk: "#FFFFFF",
+        userLink: "#AEF3FF",
+        userCode: "#FFE6A1",
+        userSnippet: "#0B3624",
+        replyBubble: "#EDF0F2",
+        replyInk: "#000000",
+        replyLink: "#005B70",
+        replyCode: "#28384B",
+        replySnippet: "#D3DDE3",
+        nameplate: "#CE080B0E",
+        avatarEdge: "#754F626E",
+        playerName: "#FFDA65",
+        assistantName: "#68EBF1",
         approvalSurface: "#30271D",
         questionSurface: "#1B2B33",
         warningSurface: "#30271D",
@@ -91,7 +104,7 @@ QtObject {
     readonly property Settings preferences: Settings {
         location: typeof App !== "undefined" ? App.layoutSettingsUrl : "file:///tmp/pal-qml-test-layout.ini"
         category: "appearance"
-        property string preset: "Deepslate"
+        property string preset: Style.defaultPreset
         property string typography: "Hybrid"
         property string originalTypography: "Classic"
         property string originalAtmosphere: "Landscape"
@@ -109,19 +122,20 @@ QtObject {
         property bool mascotMotion: true
         property bool sounds: false
     }
-    readonly property bool original: preferences.preset === "Original"
+    readonly property bool original: activePreset === "Original"
+    readonly property string activePreset: presets.includes(preferences.preset) ? preferences.preset : Style.defaultPreset
     readonly property string typography: original ? preferences.originalTypography : preferences.typography
     readonly property string atmosphere: original ? preferences.originalAtmosphere : preferences.atmosphere
     readonly property bool originalType: original && typography === "Classic"
     readonly property var presets: Object.keys(Style.presets)
     readonly property var accents: Object.keys(Style.accents)
     function resetTheme() {
-        preferences.preset = "Deepslate"
+        preferences.preset = Style.defaultPreset
         preferences.accent = "Automatic"
         preferences.saturation = 100
     }
     function paletteFor(id) { return Style.resolve(defaultPalette,id,preferences.accent,preferences.saturation) }
-    readonly property var colors: paletteFor(preferences.preset)
+    readonly property var colors: paletteFor(activePreset)
     function syncPalette() {
         if (typeof App !== "undefined" && App.setPaletteTokens) App.setPaletteTokens(colors)
     }
@@ -143,6 +157,19 @@ QtObject {
     readonly property color codeKeyword: colors.codeKeyword
     readonly property color codeSurface: colors.codeSurface
     readonly property color userBubble: colors.userBubble
+    readonly property color userInk: colors.userInk
+    readonly property color userLink: colors.userLink
+    readonly property color userCode: colors.userCode
+    readonly property color userSnippet: colors.userSnippet
+    readonly property color replyBubble: colors.replyBubble
+    readonly property color replyInk: colors.replyInk
+    readonly property color replyLink: colors.replyLink
+    readonly property color replyCode: colors.replyCode
+    readonly property color replySnippet: colors.replySnippet
+    readonly property color nameplate: colors.nameplate
+    readonly property color avatarEdge: colors.avatarEdge
+    readonly property color playerName: colors.playerName
+    readonly property color assistantName: colors.assistantName
     readonly property color approvalSurface: colors.approvalSurface
     readonly property color questionSurface: colors.questionSurface
     readonly property color warningSurface: colors.warningSurface
@@ -242,6 +269,10 @@ QtObject {
     readonly property string bodyFont: originalType ? "sans-serif" : typography === "Classic" ? pixel : sans
     readonly property string heading: typography === "Modern" ? sans : pixel
     readonly property int statusHeight: 28
+    readonly property int activityBarHeight: originalType ? 40 : 36
+    readonly property int messageAvatar: 48
+    readonly property int messageTag: typography === "Modern" ? 15 : 22
+    readonly property int bubbleRadius: 12
     readonly property int codeSize: Math.max(13, preferences.textSize - 2)
     readonly property int messageGap: preferences.messageGap
     readonly property int panelTarget: 32

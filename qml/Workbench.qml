@@ -158,7 +158,7 @@ Rectangle {
         RowLayout {
             id: header
             Layout.fillWidth: true; spacing: Theme.space2
-            Layout.topMargin: bench.docked ? Theme.space2 : 0
+            Layout.topMargin: bench.docked ? (Theme.header - implicitHeight) / 2 - Theme.space3 : 0
             CButton {
                 objectName: "workbenchBack"; visible: bench.compact; iconName: "back"; quiet: true
                 text: bench.narrowHeader ? "" : qsTr("Chat"); help: qsTr("Back to the conversation")
@@ -167,7 +167,6 @@ Rectangle {
                 leftPadding: bench.narrowHeader ? 0 : Theme.space3; rightPadding: leftPadding
                 onClicked: bench.closeRequested()
             }
-            CIcon { visible: bench.docked; name: "workbench"; color: Theme.muted }
             CText { text: bench.narrowHeader && !bench.tabsVisible ? bench.currentPaneLabel : qsTr("Workbench"); font.pixelSize: Theme.section; font.weight: Font.DemiBold; elide: Text.ElideRight; wrapMode: Text.NoWrap }
             CButton {
                 id: paneListButton; objectName: "workbenchPaneList"; quiet: true; implicitHeight: Theme.compactHeight

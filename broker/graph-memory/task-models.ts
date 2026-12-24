@@ -156,5 +156,10 @@ export class StaleTaskRouteError extends Error {
 
 export class TaskProviderFinishError extends Error {
   readonly finish: Exclude<TaskFinishState, 'complete'>;
-  constructor(finish: TaskProviderFinishError['finish']) { super(`The memory model did not complete (${finish})`); this.finish = finish; }
+  readonly usage?: ProviderTaskResponse['usage'];
+  constructor(finish: TaskProviderFinishError['finish'], usage?: ProviderTaskResponse['usage']) {
+    super(`The memory model did not complete (${finish})`);
+    this.finish = finish;
+    this.usage = usage;
+  }
 }

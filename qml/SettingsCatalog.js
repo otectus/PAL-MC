@@ -102,6 +102,14 @@ var categories = [
             {label: "Monthly limit", target: "usageMonthlyLimit", keywords: "budget stop cap spending"},
             {label: "Prices", target: "usagePrices", keywords: "per million tokens cost currency"}
         ]},
+    {id: "mobile", group: "system", label: "PMC Mobile", icon: "chat",
+        blurb: "Take PAL for MC along on your Android phone, paired over a network you choose.",
+        keywords: "android phone pmc mobile remote pairing qr wireguard tailscale lan devices gateway this computer full access limited access observer",
+        settings: [
+            {label: "Disable remote access now", target: "disableRemote", keywords: "off stop disconnect revoke gateway"},
+            {label: "Pair a phone", target: "pairingResponse", keywords: "qr pairing response verify"},
+            {label: "Find this PC on the local network", target: "remoteDiscovery", keywords: "mdns discovery announce lan"}
+        ]},
     {id: "telemetry", group: "system", label: "Workspace telemetry", chip: "Telemetry", icon: "context",
         blurb: "Share recent shell and file activity only from the workspaces you pick.",
         keywords: "shell hooks files activity fish bash zsh pal-run workspaces edits",

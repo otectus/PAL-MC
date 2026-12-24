@@ -313,3 +313,55 @@ test('startup fences queued jobs when a saved route changed between broker insta
   assert.throws(()=>f.c.curation.finish(outcome(waiting)),/cancelled|expired/);
   assert.equal(f.c.curation.call('curation_list',{scope_id:f.scope}).rows[0].state,'stale');
 });
+
+test('models_probe and OUTPUT_LIMIT review failures settle usage reservations instead of leaving uncertain reservations',async t=>{
+  const {MemoryService}=await import('../broker/graph-memory/service.ts');
+  const directory=mkdtempSync(join(tmpdir(),'pal-review-settle-'));
+  const seed=new Canonical(join(directory,'graph-memory')),scope=seed.registerScope({key:'test',label:'Review settle'}).id;
+  seed.policyUpdate({policy:{enabled:true}});
+  const {v}=make(seed,scope);
+  seed.close();
+  const service=new MemoryService(directory);clearInterval(service.timer);
+  service.credentials.key=()=> 'fixture-key';
+  const restoreFetch=globalThis.fetch;
+  t.after(async()=>{globalThis.fetch=restoreFetch;await service.close();rmSync(directory,{recursive:true,force:true})});
+
+  const bodies:any[]=[];
+  globalThis.fetch=async(_input,init={})=>{
+    const body=JSON.parse(String(init.body));bodies.push(body);
+    if(body.generationConfig?.responseJsonSchema?.properties?.abstain){
+      return Response.json({
+        modelVersion:'gemini-4-neon',
+        candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({schemaVersion:1,targetVersionId:'synthetic-target',support:'insufficient',evidenceIds:['synthetic-evidence'],abstain:true})}]}}],
+        usageMetadata:{promptTokenCount:110,candidatesTokenCount:35,thoughtsTokenCount:40},
+      });
+    }
+    return Response.json({
+      modelVersion:'gemini-4-neon',
+      candidates:[{finishReason:'MAX_TOKENS',content:{parts:[{thought:true,text:'reasoning'}]}}],
+      usageMetadata:{promptTokenCount:520,thoughtsTokenCount:1400},
+    });
+  };
+  const googleBinding={connectionRef:'native:google',modelId:'gemini-4-neon',fallbackBindingRefs:[]};
+  service.configuration={...service.configuration,enabled:true,extraction_model:''};
+  await service.call('curation_configure',{expected_revision:0,profile:{mode:'assisted',reviewModel:googleBinding,allowCloudCuration:true,retainCurationEvidence:true,outputLimit:2000}});
+
+  const probe=await service.call('models_probe',{binding:googleBinding});
+  assert.equal(probe.model,'gemini-4-neon');
+  assert.equal(bodies[0].generationConfig.maxOutputTokens,1024);
+  assert.deepEqual(bodies[0].generationConfig.thinkingConfig,{thinkingLevel:'low'});
+
+  let status=await service.call('curation_status',{scope_id:scope});
+  assert.equal(status.usage.uncertain,0,'probe settled its reservation');
+  assert.equal(status.usage.input_tokens,110);
+  assert.equal(status.usage.output_tokens,75);
+
+  const preview=await service.call('curation_preview',{scope_id:scope,ids:[v.id]});
+  await service.call('curation_run',{scope_id:scope,ids:[v.id],selection:preview.selection});
+  assert.ok(await service.review.process(new AbortController().signal));
+
+  status=await service.call('curation_status',{scope_id:scope});
+  assert.equal(status.usage.uncertain,0,'OUTPUT_LIMIT with provider usage settled its reservation');
+  assert.equal(status.usage.input_tokens,110+520);
+  assert.equal(status.usage.output_tokens,75+1400);
+});

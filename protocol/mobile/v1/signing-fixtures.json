@@ -1,0 +1,100 @@
+{
+  "description": "Public conformance fixtures for PMC Mobile v1; ephemeral test key was discarded.",
+  "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE18APCEkb7rBfZpjfF3Tn9Op61HFN8KpI7ICEDpkgT-aPL7B0dkvVhYBu9P9Y8jHFy8lPpbbsiUCTwLwwUBuLdA",
+  "cases": [
+    {
+      "name": "hello",
+      "value": {
+        "v": 1,
+        "type": "hello",
+        "protocolMin": 0,
+        "protocolMax": 0,
+        "desktopId": "10000000-0000-4000-8000-000000000001",
+        "deviceId": "20000000-0000-4000-8000-000000000002",
+        "keyVersion": 1,
+        "clientNonce": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "appVersion": "0.1.0"
+      },
+      "canonical": "{\"appVersion\":\"0.1.0\",\"clientNonce\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"desktopId\":\"10000000-0000-4000-8000-000000000001\",\"deviceId\":\"20000000-0000-4000-8000-000000000002\",\"keyVersion\":1,\"protocolMax\":0,\"protocolMin\":0,\"type\":\"hello\",\"v\":1}",
+      "sha256": "ZElZXvpfe_GRmT4m_NsFl5TDVZu_Tv0TRG_swje7Cg4",
+      "signature": "MEQCIE3E8oRsYJUi8YOwa9jLyhsN2d6xaADH9CEm_Y5xP4gWAiAVSgQoVNnpVmZ0T6tjQZIh5S3orqP0OXUsozYA1Dlffg"
+    },
+    {
+      "name": "auth",
+      "value": {
+        "domain": "pmc.mobile.auth.v1",
+        "helloDigest": "ZElZXvpfe_GRmT4m_NsFl5TDVZu_Tv0TRG_swje7Cg4",
+        "challenge": {
+          "challengeId": "40000000-0000-4000-8000-000000000004",
+          "serverNonce": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "epoch": "30000000-0000-4000-8000-000000000003",
+          "audience": "10000000-0000-4000-8000-000000000001",
+          "expiresAt": 1800000000000
+        },
+        "desktopId": "10000000-0000-4000-8000-000000000001",
+        "deviceId": "20000000-0000-4000-8000-000000000002",
+        "keyVersion": 1,
+        "epoch": "30000000-0000-4000-8000-000000000003"
+      },
+      "canonical": "{\"challenge\":{\"audience\":\"10000000-0000-4000-8000-000000000001\",\"challengeId\":\"40000000-0000-4000-8000-000000000004\",\"epoch\":\"30000000-0000-4000-8000-000000000003\",\"expiresAt\":1800000000000,\"serverNonce\":\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"},\"desktopId\":\"10000000-0000-4000-8000-000000000001\",\"deviceId\":\"20000000-0000-4000-8000-000000000002\",\"domain\":\"pmc.mobile.auth.v1\",\"epoch\":\"30000000-0000-4000-8000-000000000003\",\"helloDigest\":\"ZElZXvpfe_GRmT4m_NsFl5TDVZu_Tv0TRG_swje7Cg4\",\"keyVersion\":1}",
+      "sha256": "R0Db6-O_FGWp0OMZhcFKOMyZpXAQkU0SlvUONLuY9tk",
+      "signature": "MEYCIQCeoDUGtqbi0SxmZ7o_FZGPIz4isDUtxfWm_xu8ILD7PgIhAKhkAhqd4ysn00JtmYApOBln9qssJ94xuL7iT7pwzn1n"
+    },
+    {
+      "name": "send-params",
+      "value": {
+        "sessionId": "50000000-0000-4000-8000-000000000005",
+        "text": "PAL for MC ⛏️ 漢字\n| a | b |\n|---|---|",
+        "attachments": [],
+        "webSearch": false,
+        "expectedDraftRevision": "0",
+        "expectedConfigRevision": "2"
+      },
+      "canonical": "{\"attachments\":[],\"expectedConfigRevision\":\"2\",\"expectedDraftRevision\":\"0\",\"sessionId\":\"50000000-0000-4000-8000-000000000005\",\"text\":\"PAL for MC ⛏️ 漢字\\n| a | b |\\n|---|---|\",\"webSearch\":false}",
+      "sha256": "I5ITVVY3Y4mdrpfX95q2wTmdWVhqqeS0Ej9zPILSOW4",
+      "signature": "MEUCIQDEw0iIgJx9E-T3qfu9OD1kZfnhkO0ShQasJRqxaK-AAwIgI4lyxx7BdsfXUPkJsPtufcvjkd4ZlbF7_zVGgP04YQ8"
+    },
+    {
+      "name": "action",
+      "value": {
+        "domain": "pmc.mobile.action.v1",
+        "desktopId": "10000000-0000-4000-8000-000000000001",
+        "deviceId": "20000000-0000-4000-8000-000000000002",
+        "keyVersion": 1,
+        "scopeVersion": "1",
+        "epoch": "30000000-0000-4000-8000-000000000003",
+        "authSessionId": "60000000-0000-4000-8000-000000000006",
+        "challengeId": "40000000-0000-4000-8000-000000000004",
+        "nonce": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "method": "sessions.send",
+        "paramsDigest": "I5ITVVY3Y4mdrpfX95q2wTmdWVhqqeS0Ej9zPILSOW4",
+        "commandId": "70000000-0000-4000-8000-000000000007"
+      },
+      "canonical": "{\"authSessionId\":\"60000000-0000-4000-8000-000000000006\",\"challengeId\":\"40000000-0000-4000-8000-000000000004\",\"commandId\":\"70000000-0000-4000-8000-000000000007\",\"desktopId\":\"10000000-0000-4000-8000-000000000001\",\"deviceId\":\"20000000-0000-4000-8000-000000000002\",\"domain\":\"pmc.mobile.action.v1\",\"epoch\":\"30000000-0000-4000-8000-000000000003\",\"keyVersion\":1,\"method\":\"sessions.send\",\"nonce\":\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\",\"paramsDigest\":\"I5ITVVY3Y4mdrpfX95q2wTmdWVhqqeS0Ej9zPILSOW4\",\"scopeVersion\":\"1\"}",
+      "sha256": "pPdj6la-9unJCFvGTVkQnt9L5OazWbpY-y56h0RJL38",
+      "signature": "MEYCIQDyo0FExufmPVW3QvZrOWX2aHa6BBVEVLJGaFZ8gCwRLQIhAK9IllYovTCsVDSb8dqhjKCaVTtWdFRHXzAHsP7EV7PH"
+    },
+    {
+      "name": "unicode-null",
+      "value": {
+        "z": null,
+        "values": [
+          null,
+          true,
+          false,
+          0,
+          -7,
+          9007199254740991
+        ],
+        "text": "Control \u0001\n\t\"\\ · ⛏️ · 漢字 ·  ",
+        "nested": {
+          "z": "last",
+          "a": "first"
+        }
+      },
+      "canonical": "{\"nested\":{\"a\":\"first\",\"z\":\"last\"},\"text\":\"Control \\u0001\\n\\t\\\"\\\\ · ⛏️ · 漢字 ·  \",\"values\":[null,true,false,0,-7,9007199254740991],\"z\":null}",
+      "sha256": "X_v_5h_E7Ob31KNT04tm0G-Wy8031DQ8UwtjbXqdncg",
+      "signature": "MEYCIQDAuZdYU9fXow5__oMf6M5xISnpBy3gOns-xTyQNAa5PgIhAISTm3w86-QfWWesICCLpGk32GXYF4oGm5szXC1WUa_W"
+    }
+  ]
+}

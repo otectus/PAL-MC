@@ -1513,13 +1513,13 @@ void Controller::openPath(const QString &path) {
     QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 
-static void fitTable(QTextTable *table, const QFont &base, qreal available, const QVariantMap &theme, qreal spacing) {
+static void fitTable(QTextTable *table, const QFont &base, qreal available, const QColor &surface, const QColor &border, qreal spacing) {
     static const QRegularExpression space("\\s+");
     auto format = table->format();
     format.setBorderCollapse(true);
     format.setBorder(1);
-    format.setBorderBrush(QColor(theme.value("line").toString()));
-    format.setBackground(QColor(theme.value("codeSurface").toString()));
+    format.setBorderBrush(border);
+    format.setBackground(surface);
     format.setCellPadding(spacing);
     format.setCellSpacing(0);
     format.setTopMargin(spacing);
@@ -1647,12 +1647,17 @@ void Controller::highlightCode(QQuickTextDocument *quick, const QString &languag
     edit.endEditBlock();
 }
 
-QVariantList Controller::formatMessage(QQuickTextDocument *quickDocument, qreal proseWidth, qreal spacing, qreal headerHeight, qreal lineHeight, qreal tableWidth, int codeSize) {
+QVariantList Controller::formatMessage(QQuickTextDocument *quickDocument, qreal proseWidth, qreal spacing, qreal headerHeight, qreal lineHeight, qreal tableWidth, int codeSize, bool fromUser) {
     if (!quickDocument) return {};
     QVariantList codeHeaders;
     auto *document = quickDocument->textDocument();
     const qreal overflow = proseWidth > 0 && document->textWidth() > proseWidth ? std::floor(document->textWidth() - proseWidth) : 0;
-    const QColor linkColor(m_theme.value("cyan").toString());
+    const auto ink = [this, fromUser](const char *forUser, const char *forReply) {
+        return QColor(m_theme.value(QLatin1String(fromUser ? forUser : forReply)).toString());
+    };
+    const QColor linkColor = ink("userLink", "replyLink");
+    const QColor inlineInk = ink("userCode", "replyCode");
+    const QColor inlineSurface = ink("userSnippet", "replySnippet");
     QList<QPair<int, int>> links;
     QList<QPair<int, int>> inlineCode;
     QTextCursor edit(document);
@@ -1695,7 +1700,7 @@ QVariantList Controller::formatMessage(QQuickTextDocument *quickDocument, qreal 
             const auto fragment = it.fragment();
             const auto style = fragment.charFormat();
             if (!style.isAnchor() && style.fontFixedPitch()) inlineCode.append({fragment.position(),fragment.length()});
-            if (style.isAnchor() && !style.anchorHref().isEmpty() && style.foreground().color() != linkColor) {
+            if (style.isAnchor() && !style.anchorHref().isEmpty() && (style.foreground().color() != linkColor || !style.fontUnderline())) {
                 links.append({fragment.position(), fragment.length()});
             }
         }
@@ -1707,12 +1712,13 @@ QVariantList Controller::formatMessage(QQuickTextDocument *quickDocument, qreal 
         QTextCharFormat style;
         style.setFontFamilies({"JetBrains Mono","monospace"});
         style.setProperty(QTextFormat::FontPixelSize, codeSize);
-        style.setForeground(QColor(m_theme.value("codeKeyword").toString()));
-        style.setBackground(QColor(m_theme.value("codeSurface").toString()));
+        style.setForeground(inlineInk);
+        style.setBackground(inlineSurface);
         cursor.mergeCharFormat(style);
     }
     QTextCharFormat link;
     link.setForeground(linkColor);
+    link.setFontUnderline(true);
     for (const auto &[position, length] : links) {
         QTextCursor cursor(document);
         cursor.setPosition(position);
@@ -1721,7 +1727,8 @@ QVariantList Controller::formatMessage(QQuickTextDocument *quickDocument, qreal 
     }
     if (proseWidth > 0) {
         for (auto *frame : document->rootFrame()->childFrames()) {
-            if (auto *table = qobject_cast<QTextTable *>(frame)) fitTable(table, document->defaultFont(), tableWidth, m_theme, spacing);
+            if (auto *table = qobject_cast<QTextTable *>(frame))
+                fitTable(table, document->defaultFont(), tableWidth, ink("userBubble", "replyBubble"), ink("userLink", "replyLink"), spacing);
         }
     }
     edit.endEditBlock();

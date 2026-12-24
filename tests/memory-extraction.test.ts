@@ -126,13 +126,38 @@ test('a provider that refuses the schema gets the request PAL sent before 0.1.6,
     assert.equal(run.proposals.assertions.length, 1, provider);
     assert.equal(sent.length, 2, `${provider}: one refusal, then the plain request`);
     if (provider === 'anthropic') assert.equal(sent[1].output_config, undefined);
-    else assert.deepEqual(sent[1].generationConfig, { responseMimeType: 'application/json', maxOutputTokens: 8192 });
+    else assert.deepEqual(sent[1].generationConfig, { responseMimeType: 'application/json', maxOutputTokens: 16384 });
     await adapter.extract(source);
     assert.equal(sent.length, 3, `${provider}: the refusal is remembered`);
   }
   // A request refused for another reason is not mistaken for a schema problem: it fails, and says how.
   const adapter = new ApiExtractionAdapter({ provider: 'anthropic', model: 'claude-fixture', allowCloud: true }, access((async () => rejected(['bad model'])) as typeof fetch));
   await assert.rejects(adapter.extract(source), { code: 'PROVIDER_REJECTED_REQUEST' });
+});
+
+test('Gemini 3/4 extraction uses the full thinking output budget with low thinkingLevel and falls back if thinkingConfig is rejected', async () => {
+  const sent: any[] = [];
+  const adapter = new ApiExtractionAdapter({ provider: 'google', model: 'gemini-4-helium', allowCloud: true }, access((async (_url, init) => {
+    const body = JSON.parse(String(init?.body)); sent.push(body);
+    return Response.json({ modelVersion: 'gemini-4-helium', candidates: [{ finishReason: 'STOP', content: { parts: [{ thought: true, text: 'reasoning' }, { text: JSON.stringify(output) }] } }] });
+  }) as typeof fetch));
+  const run = await adapter.extract(source);
+  assert.equal(run.proposals.assertions.length, 1);
+  assert.equal(sent[0].generationConfig.maxOutputTokens, ApiExtractionAdapter.outputTokens);
+  assert.deepEqual(sent[0].generationConfig.thinkingConfig, { thinkingLevel: 'low' });
+  assert.ok(sent[0].generationConfig.responseJsonSchema);
+
+  const fallbackBodies: any[] = [];
+  const fallback = new ApiExtractionAdapter({ provider: 'google', model: 'gemini-4-helium', allowCloud: true }, access((async (_url, init) => {
+    const body = JSON.parse(String(init?.body)); fallbackBodies.push(body);
+    if (body.generationConfig?.thinkingConfig) return new Response(JSON.stringify({ error: { message: 'thinkingConfig is not supported for this model' } }), { status: 400 });
+    return Response.json({ modelVersion: 'gemini-4-helium', candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(output) }] } }] });
+  }) as typeof fetch));
+  const fallbackRun = await fallback.extract(source);
+  assert.equal(fallbackRun.proposals.assertions.length, 1);
+  assert.equal(fallbackBodies.length, 2);
+  assert.equal(fallbackBodies[1].generationConfig.thinkingConfig, undefined);
+  assert.ok(fallbackBodies[1].generationConfig.responseJsonSchema, 'thinkingConfig fallback keeps structured schema');
 });
 
 test('an extraction that ran out of tokens, was refused or timed out says which', async () => {

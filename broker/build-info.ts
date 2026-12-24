@@ -30,5 +30,5 @@ export function buildIdentity(root = join(fileURLToPath(new URL('.', import.meta
 /** The welcome's build label: version, short commit (with +dirty), and the mobile protocol family. */
 export function brokerBuildLabel(identity = buildIdentity()) {
   const commit = identity.commit ? '+' + identity.commit.slice(0, 12) + (identity.dirty ? '.dirty' : '') : '';
-  return `${identity.version}${commit}/mobile-v1`;
+  return `${identity.version}${commit}/pmc-mobile-v1`;
 }

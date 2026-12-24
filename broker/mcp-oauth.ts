@@ -27,8 +27,8 @@ import type { Core } from './core.ts';
 import type { ExtensionServer } from './extensions.ts';
 
 export const oauthLimits = { flowMs: 10 * 60_000, flows: 8, refreshSkewMs: 60_000, responseBytes: 1024 * 1024 };
-/** The phone's private-use redirect (RFC 8252 §7.1): the app's reverse-domain scheme. */
-export const phoneRedirect = 'dev.otectus.cere.mobile:/oauth-callback';
+/** The phone's private-use redirect (RFC 8252 §7.1): PMC Mobile's reverse-domain scheme. */
+export const phoneRedirect = 'dev.otectus.pmc.mobile:/oauth-callback';
 const tokensKey = '__oauth_tokens', clientKey = '__oauth_client', portKey = 'oauth:loopback-port';
 
 type Metadata = { issuer?: string; authorization_endpoint?: string; token_endpoint?: string; registration_endpoint?: string; token_endpoint_auth_methods_supported?: string[]; [key: string]: unknown };

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_minecraft">Minecraft</string>
+    <string name="work_tab_desktop">Desktop</string>
+    <string name="mc_workspace_title">Minecraft Workspace</string>
+    <string name="mc_offline_guarantee">Offline deterministic inspector — no AI model, network, or Gradle execution required.</string>
+    <string name="mc_disabled_banner">Minecraft workspace tools are disabled in Desktop Settings → Application.</string>
+    <string name="mc_not_supported_title">Update PAL for MC on your desktop</string>
+    <string name="mc_not_supported_detail">This desktop does not advertise Minecraft workspace inspection (minecraft.v1).</string>
+    <string name="mc_choose_target">Choose a session or project</string>
+    <string name="mc_refresh">Refresh</string>
+    <string name="mc_target_identity">Target Identity</string>
+    <string name="mc_inspecting">Inspecting structural markers…</string>
+    <string name="mc_no_markers">General folder — no Minecraft structural markers detected.</string>
+    <string name="mc_linked_packs">Linked Packs &amp; Instances</string>
+    <string name="mc_add_link">Link pack…</string>
+    <string name="mc_no_links">No linked Minecraft pack or instance yet.</string>
+    <string name="mc_link_cloud_allowed">Allow hosted &amp; cloud providers</string>
+    <string name="mc_link_local_only">Local models only</string>
+    <string name="mc_link_remove">Remove link</string>
+    <string name="mc_link_remove_confirm">Remove read-only link and purge cached JAR index entries for this pack?</string>
+    <string name="mc_parity_title">Mod ↔ Instance Build Parity</string>
+    <string name="mc_check_parity">Check parity</string>
+    <string name="mc_recheck_parity">Re-check</string>
+    <string name="mc_parity_needs_link">Link a Minecraft instance or modpack above to verify built vs installed JAR parity.</string>
+    <string name="mc_parity_built">Built JARs</string>
+    <string name="mc_parity_installed">Installed JARs</string>
+    <string name="mc_parity_auxiliary">Auxiliary JARs</string>
+    <string name="mc_parity_strays">Stray mod JARs</string>
+    <string name="mc_parity_log">latest.log correlation</string>
+    <string name="mc_parity_dirty_git">Working tree has uncommitted changes — source equivalence is unresolved.</string>
+    <string name="mc_parity_stale_sidecar">Stale .sha256 sidecar detected</string>
+    <string name="mc_resource_title">Effective Resource &amp; Data Resolver</string>
+    <string name="mc_resource_hint">e.g. namespace:loot_tables/chests/foo.json or minecraft:tags/blocks/mineable/pickaxe.json</string>
+    <string name="mc_resource_resolve">Resolve</string>
+    <string name="mc_resource_winner">Effective Winner</string>
+    <string name="mc_resource_no_winner">Order unknown — no single static winner</string>
+    <string name="mc_resource_layers">Candidate Layers</string>
+    <string name="mc_resource_merged_tags">Merged Tag Values</string>
+    <string name="mc_resource_hooks">Programmatic Runtime Hooks</string>
+    <string name="mc_attach_evidence">Attach to chat</string>
+    <string name="mc_evidence_attached">Fenced evidence added to conversation draft.</string>
+    <string name="mc_open_in_chat">Open chat</string>
+    <string name="mc_index_profile_title">Index &amp; Modding Profile</string>
+    <string name="mc_invalidate_cache">Purge JAR index</string>
+    <string name="mc_edit_profile">Edit profile</string>
+    <string name="mc_save_profile">Save profile</string>
+    <string name="mc_badge">MC</string>
+    <string name="mc_inspect_action">Inspect Minecraft workspace</string>
+
+    <!-- Themes & Appearance -->
+    <string name="themes_title">Themes &amp; Appearance</string>
+    <string name="themes_subtitle">Choose a PAL for MC palette, accent, saturation, and typography for this phone.</string>
+    <string name="themes_palette">Active theme</string>
+    <string name="themes_accent">Accent</string>
+    <string name="themes_saturation">Saturation</string>
+    <string name="themes_typography">Typography</string>
+    <string name="themes_reset">Reset theme</string>
+    <string name="themes_original_note">Original restores beveled stone inventory panels, sharp corners, dusk landscape header, and pixel lettering.</string>
+</resources>

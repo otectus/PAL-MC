@@ -48,7 +48,7 @@ ColumnLayout {
             id: preview; anchors.fill: parent; anchors.margins: Theme.space3; spacing: Theme.space3
             CSprite { sprite: "head"; Layout.preferredWidth: Theme.controlHeight; Layout.preferredHeight: Theme.controlHeight }
             ColumnLayout {
-                CText { text: appearance.prefs.preset; font.family: Theme.heading; font.pixelSize: Theme.title; color: Theme.accent }
+                CText { text: Theme.activePreset; font.family: Theme.heading; font.pixelSize: Theme.title; color: Theme.accent }
                 CText { text: App.session.title || App.assistantName; font.pixelSize: Theme.message }
                 CText { text: appearance.cwd || Theme.mono; font.family: Theme.mono; font.pixelSize: Theme.codeSize; color: Theme.muted; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
             }

@@ -1814,6 +1814,7 @@ export class Canonical {
       "deadline_ms",
       "intent",
       "backend_coverage",
+      "local_backends",
       "exclude_observation_ids",
       "exclude_texts",
       "recent_session_id",
@@ -1856,9 +1857,14 @@ export class Canonical {
         p.token_budget || this.policy.memory_token_budget,
         this.policy.memory_token_budget,
       );
+    const localBackends = new Set<string>(
+      Array.isArray(p.local_backends)
+        ? p.local_backends.filter((v: unknown): v is string => typeof v === "string")
+        : [],
+    );
     const coverage: string[] = [];
     for (const b of snapshot.projections)
-      if (b.watermark < snapshot.revision || b.status !== "ready")
+      if (!localBackends.has(b.backend) && (b.watermark < snapshot.revision || b.status !== "ready"))
         coverage.push(
           b.backend === "graph" ? "graph_degraded" : "semantic_degraded",
         );
@@ -4534,10 +4540,33 @@ export class Canonical {
     });
   }
   pendingArtifacts(p: Row) {
+    const scopes = this.effectiveScopes(p.scope_id);
+    const lookupScopes = JSON.stringify(scopes);
+    const excluded = new Set<string>(
+      (Array.isArray(p.exclude_observation_ids) ? p.exclude_observation_ids : [])
+        .filter((id: unknown): id is string => typeof id === "string")
+        .slice(0, 16),
+    );
+    if (typeof p.recent_session_id === "string" && p.recent_session_id) {
+      const since = this.one(
+        "SELECT MIN(captured_us) AS t FROM (SELECT o.captured_us FROM observations o JOIN sources s ON s.id=o.source_id WHERE s.scope_id IN (SELECT value FROM json_each(?)) AND s.kind='user' AND s.external_identity=? AND o.erased=0 ORDER BY o.captured_us DESC LIMIT 4)",
+        lookupScopes,
+        p.recent_session_id,
+      ).t;
+      if (typeof since === "number")
+        for (const o of this.all(
+          "SELECT o.id FROM observations o JOIN sources s ON s.id=o.source_id WHERE s.scope_id IN (SELECT value FROM json_each(?)) AND s.external_identity=? AND o.captured_us>=? AND o.erased=0 LIMIT 64",
+          lookupScopes,
+          p.recent_session_id,
+          since,
+        ))
+          excluded.add(o.id);
+    }
     return this.all(
-      "SELECT a.*,p.body AS text FROM artifacts a JOIN payloads p ON p.id=a.payload_id WHERE a.scope_id IN (SELECT value FROM json_each(?)) AND a.invalidated=0 AND p.erased=0 AND a.known_to_revision IS NULL AND (?=0 OR a.sensitivity='cloud_allowed') AND NOT EXISTS (SELECT 1 FROM embedding_records e WHERE e.artifact_id=a.id AND e.content_revision=a.content_revision AND e.fingerprint=?) ORDER BY a.content_revision DESC LIMIT 8",
-      JSON.stringify(this.effectiveScopes(p.scope_id)),
+      "SELECT a.*,p.body AS text FROM artifacts a JOIN payloads p ON p.id=a.payload_id WHERE a.scope_id IN (SELECT value FROM json_each(?)) AND a.invalidated=0 AND p.erased=0 AND a.known_to_revision IS NULL AND (?=0 OR a.sensitivity='cloud_allowed') AND NOT (a.kind='conversation' AND a.record_id IN (SELECT value FROM json_each(?))) AND NOT EXISTS (SELECT 1 FROM embedding_records e WHERE e.artifact_id=a.id AND e.content_revision=a.content_revision AND e.fingerprint=?) ORDER BY a.content_revision DESC LIMIT 8",
+      lookupScopes,
       p.cloud === true ? 1 : 0,
+      JSON.stringify([...excluded]),
       p.fingerprint,
     );
   }

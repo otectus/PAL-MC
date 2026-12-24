@@ -134,6 +134,15 @@ createInterface({input:process.stdin}).on('line',line=>{
         for(const name of ['notes_validation','release_review'])event('turn/completed',{threadId:name,turn:{status:'completed'}});
         complete();
       });
+    }else if(prompt==='Check the client build and summarize the results.'){
+      for(const [index,command] of ['git status --short','./gradlew test','./gradlew build'].entries()){
+        const id='build-'+index;
+        event('item/started',{item:{id,type:'commandExecution',command}});
+        event('item/completed',{item:{id,type:'commandExecution',command,exitCode:0,durationMs:840,aggregatedOutput:'Check passed.'}});
+      }
+      const text='**The client build passed.** Both checks completed successfully.\n\n- All tests passed in `./gradlew test`.\n- The new JAR is in `build/libs/`.\n\nOpen the [test report](build/reports/tests/test/index.html) for the results by class.';
+      event('item/completed',{item:{id:`reply-${turn}`,type:'agentMessage',phase:'final_answer',text}});
+      event('turn/completed',{turn:{id:`turn-${turn}`,status:'completed'}});
     }else if(prompt==='activity'){
       for(let i=0;i<3;i++){
         event('item/started',{item:{id:`tool-${turn}-${i}`,type:'commandExecution',command:'Test activity '+i}});

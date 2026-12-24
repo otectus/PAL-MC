@@ -143,6 +143,8 @@ Rectangle {
     readonly property int maxSidebarWidth: Math.min(Theme.sidebarLimit, width - (splitWorkbench ? Theme.paneMinimum + Theme.conversationMinimum : Theme.singleColumnMinimum))
     readonly property bool autoRail: splitWorkbench && maxSidebarWidth < minSidebarWidth
     readonly property bool rail: wide && (WorkbenchState.layout.collapsed || autoRail)
+    readonly property bool chatHeader: wide && page === 0 && !workbenchFocused
+    readonly property bool railHeader: chatHeader && rail
     readonly property int sidebarWidth: rail ? Theme.railWidth : Math.max(minSidebarWidth, Math.min(maxSidebarWidth, WorkbenchState.layout.sidebarWidth))
     readonly property real maxPaneWidth: Math.max(Theme.paneMinimum, Math.min(width * .58, width - sidebarWidth - Theme.conversationMinimum))
     readonly property real paneFooterSpace: workspaceFooter.reservedHeight + Theme.space2
@@ -179,7 +181,7 @@ Rectangle {
     CScene {
         objectName: "workspaceScene"
         anchors.fill: parent
-        anchors.leftMargin: shell.wide ? shell.sidebarWidth : 0
+        anchors.leftMargin: shell.wide && !shell.railHeader ? shell.sidebarWidth : 0
         dimmed: shell.page !== 0 || !!App.session.id
     }
     Rectangle { visible: !shell.wide; width: parent.width; height: Theme.stripHeight; color: Theme.strip }
@@ -214,7 +216,15 @@ Rectangle {
             Layout.minimumWidth: shell.sidebarWidth
             Layout.maximumWidth: shell.sidebarWidth
             Layout.fillHeight: true
+            Layout.topMargin: shell.railHeader ? Theme.header : 0
             color: Theme.sidebar
+            Rectangle {
+                id: railSlot
+                visible: shell.railHeader
+                anchors.bottom: parent.top
+                width: parent.width; height: Theme.header
+                color: Theme.original ? Theme.strip : Theme.transparent
+            }
             Rectangle { anchors.right: parent.right; width: Theme.hairline; height: parent.height; color: Theme.line }
             Flickable {
                 id: sidebarScroll
@@ -258,6 +268,7 @@ Rectangle {
                 spacing: Theme.gutter
                 RowLayout {
                     Layout.fillWidth: true; spacing: Theme.space2
+                    visible: !shell.railHeader
                     HeaderPortrait { visible: !shell.rail }
                     ColumnLayout {
                         visible: !shell.rail; Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 0
@@ -276,13 +287,10 @@ Rectangle {
                             CText { text: shell.statusText; font.pixelSize: Theme.caption; color: Theme.muted; wrapMode: Text.NoWrap; elide: Text.ElideRight }
                         }
                     }
-                    PaneToggle {
-                        id: sidebarToggle; objectName: "sidebarToggle"
+                    Item {
+                        id: navigationSlot; visible: !shell.chatHeader
                         Layout.alignment: Qt.AlignCenter
-                        paneOpen: !shell.rail; iconName: "sidebar"
-                        Accessible.name: paneOpen ? qsTr("Collapse sidebar") : qsTr("Expand sidebar")
-                        help: Accessible.name + " (" + sidebarShortcut.nativeText + ")"
-                        onClicked: shell.toggleSidebar()
+                        Layout.preferredWidth: Theme.panelTarget; Layout.preferredHeight: Theme.panelTarget
                     }
                 }
                 GridLayout {
@@ -467,6 +475,7 @@ Rectangle {
                     currentIndex:shell.page;visible:!workbenchSheet.visible
                     transform:Translate { x:shell.pageOffset }
                     Chat { id:conversation;showBackButton:!shell.wide
+                        showSidebarToggle: shell.chatHeader && !shell.rail
                         onProjectRequested:cwd=>newSession.openFolder(cwd)
                         onBackRequested:shell.showSessions();onCreateRequested:newSession.open()
                         onNavigateRequested:target=>{if(target==="clock")clockView.openFor(App.selectedId);else if(target==="connections"){shell.navigate(3);settingsPage.ensure().open("connections","")}else if(target==="settings")shell.navigate(3);else if(target==="sessions")shell.showSessions();else if(target==="desktop")shell.navigate(2);else if(target==="new")newSession.open();else shell.navigate(0)} }
@@ -617,6 +626,21 @@ Rectangle {
                 onClicked: { shell.page = 0; WorkbenchState.show("minecraft") }
             }
             CButton { objectName:"shellPermissionCenter";visible:shell.wide;text:"Permissions";quiet:true;onDark:true;font.pixelSize:Theme.caption;implicitHeight:Theme.statusHeight;onClicked:permissionCenter.open() }
+        }
+    }
+    PaneToggle {
+        id: sidebarToggle; objectName: "sidebarToggle"
+        parent: shell.railHeader ? railSlot : shell.chatHeader ? conversation.sidebarHost : navigationSlot
+        anchors.centerIn: parent
+        anchors.horizontalCenterOffset: shell.railHeader ? Theme.space3 + (Theme.panelTarget - Theme.railWidth) / 2 : 0
+        paneOpen: !shell.rail; iconName: "sidebar"
+        onDark: Theme.original && shell.chatHeader
+        Accessible.name: paneOpen ? qsTr("Collapse sidebar") : qsTr("Expand sidebar")
+        help: Accessible.name + " (" + sidebarShortcut.nativeText + ")"
+        onClicked: {
+            const keepKeyboardFocus = visualFocus
+            shell.toggleSidebar()
+            if (keepKeyboardFocus && visible) Qt.callLater(() => sidebarToggle.forceActiveFocus(Qt.TabFocusReason))
         }
     }
     WorkbenchToggle {

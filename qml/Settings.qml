@@ -21,7 +21,7 @@ ColumnLayout {
     readonly property var current:Catalog.category(category)||Catalog.category(Catalog.defaultCategory)
     readonly property string query:settingsSearch.text.trim()
     readonly property var results:Catalog.search(query,hiddenCategories)
-    readonly property var pages:({themes:themesPage,appearance:appearancePage,personality:personalityPage,connections:connectionsPage,knowledge:knowledgePage,assistance:assistancePage,scripts:scriptsPage,skills:skillsPage,setups:setupsPage,usage:usagePage,telemetry:telemetryPage,application:applicationPage})
+    readonly property var pages:({themes:themesPage,appearance:appearancePage,personality:personalityPage,connections:connectionsPage,knowledge:knowledgePage,assistance:assistancePage,scripts:scriptsPage,skills:skillsPage,setups:setupsPage,usage:usagePage,mobile:mobilePage,telemetry:telemetryPage,application:applicationPage})
     component CategoryPage: LazyPage {
         required property string key
         Layout.fillWidth: true
@@ -207,6 +207,7 @@ ColumnLayout {
                 CategoryPage { id: usagePage; key: "usage"; pageSource: "UsageSettings.qml" }
                 CategoryPage { id: setupsPage; key: "setups"; pageSource: "SetupsSettings.qml" }
                 CategoryPage { id: skillsPage; key: "skills"; pageSource: "SkillsSettings.qml" }
+                CategoryPage { id: mobilePage; key: "mobile"; pageSource: "RemoteSettings.qml" }
                 CategoryPage { id: telemetryPage; key: "telemetry"; pageSource: "TelemetrySettings.qml"; initialProperties: ({backend: App}) }
                 CategoryPage { id: themesPage; key: "themes"; pageSource: "ThemesSettings.qml" }
                 CategoryPage { id: appearancePage; key: "appearance"; pageSource: "AppearanceSettings.qml" }

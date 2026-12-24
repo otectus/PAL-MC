@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transcript_load_earlier">Load earlier messages</string>
+    <string name="transcript_loading_earlier">Loading earlier messages…</string>
+    <string name="transcript_empty_title">Start a conversation</string>
+    <string name="transcript_empty_body">Send a message to your desktop assistant.</string>
+    <string name="transcript_waiting">Waiting for a decision on the desktop…</string>
+    <string name="transcript_starting">Starting the provider…</string>
+    <string name="transcript_stopping">Stopping…</string>
+    <string name="transcript_working">Working on it…</string>
+    <string name="transcript_complete">Response complete</string>
+    <string name="transcript_stopped">Turn stopped</string>
+    <string name="transcript_updated">Updated reply</string>
+    <string name="transcript_latest">Latest messages</string>
+    <plurals name="transcript_new_messages">
+        <item quantity="one">%1$d new message</item>
+        <item quantity="other">%1$d new messages</item>
+    </plurals>
+    <string name="transcript_send">Send message</string>
+    <string name="transcript_queued_message">Queued message</string>
+    <string name="transcript_cancelled_message">Message not sent</string>
+    <plurals name="transcript_preview">
+        <item quantity="one">Message preview · %1$d character</item>
+        <item quantity="other">Message preview · %1$d characters</item>
+    </plurals>
+    <string name="transcript_load_full_message">Load full message</string>
+    <string name="transcript_loading_full_message">Loading…</string>
+    <string name="transcript_message_error">%1$s. Open the full message on the desktop.</string>
+    <string name="transcript_link_open_failed">No app could open this link.</string>
+    <string name="transcript_sources">Sources</string>
+    <string name="transcript_open_source">Open source %1$s</string>
+    <string name="transcript_unavailable_source">%1$s · this address is not opened on the phone</string>
+
+    <string name="markdown_code">Code</string>
+    <string name="markdown_code_description">%1$s code block</string>
+    <string name="markdown_copy_code">Copy code</string>
+    <string name="markdown_code_copied">Code copied</string>
+    <string name="markdown_image">Image: %1$s</string>
+    <string name="markdown_image_without_description">Image without a description</string>
+    <string name="markdown_open_image">Open image</string>
+    <string name="markdown_table_description">Table. Rows, %1$d. Columns, %2$d.</string>
+
+    <string name="transcript_image_details">%1$d×%2$d · %3$d KiB</string>
+    <string name="transcript_upload_percent">%1$d%% received by desktop</string>
+    <string name="transcript_upload_expired">The desktop discarded this upload. Upload it again.</string>
+    <string name="transcript_review_attachment">Review</string>
+    <string name="transcript_attachment_ready">Ready</string>
+    <string name="transcript_resume_upload">Resume</string>
+    <string name="transcript_upload">Upload</string>
+    <string name="transcript_remove_image">Remove image</string>
+    <string name="transcript_desktop_image_details">Image · %1$d KiB</string>
+    <string name="transcript_desktop_file_details">Text file · %1$d KiB</string>
+    <string name="transcript_remove_desktop_attachment">Remove %1$s from the draft</string>
+    <string name="transcript_interrupted">Response interrupted</string>
+    <string name="transcript_failed">Response failed</string>
+    <string name="transcript_stop_response">Stop response</string>
+    <string name="transcript_queue_action">Queue message</string>
+    <string name="transcript_retry_send">Retry send</string>
+    <string name="transcript_send_failed">Couldn’t send your message. Your draft is saved.</string>
+</resources>

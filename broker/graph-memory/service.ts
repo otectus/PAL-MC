@@ -885,15 +885,30 @@ export class MemoryService {
   async retrieve(p: Row, signal?: AbortSignal, deep=false) {
     const time = performance.now(),
       policy = await this.canonical.call("policy_get"),
-      deadline = deep?this.reviewSettings.profile.deepRecallMs:policy.policy.deadline_ms;
-    const guard = AbortSignal.any([
+      deadline = deep
+        ? this.reviewSettings.profile.deepRecallMs
+        : this.cloudEmbeddings()
+          ? Math.max(policy.policy.deadline_ms, 4000)
+          : policy.policy.deadline_ms;
+    const cancel = AbortSignal.any([
       ...(signal ? [signal] : []),
       this.controller.signal,
+    ]);
+    const guard = AbortSignal.any([
+      cancel,
       AbortSignal.timeout(deadline),
     ]);
     let semantic: Row[] = [],
       coverage: string[] = [],
       semanticFloor: number | null = null;
+    const pushCoverage = (code: string) => {
+      if (!coverage.includes(code)) coverage.push(code);
+    };
+    const externalVector = await this.hasExternalVector();
+    const localBackends = [
+      ...(!this.hasExternalGraph() ? ["graph"] : []),
+      ...(!externalVector ? ["vector"] : []),
+    ];
     const {host: _host,...seedQuery}=p;
     // Inherited scopes are authorized for every retrieval route, not only lexical recall. The lookup waits
     // for the worker like the lexical retrieval below: the deadline bounds the optional routes, and a busy
@@ -906,7 +921,7 @@ export class MemoryService {
       const projection=seedPacket.snapshot.projections.find((v:Row)=>v.backend==='graph');
       const expanded=await this.graph.expand({seedIds:seeds,generation:Number(projection?.generation||1),scopeIds,depth:3,deadline:guard});
       return this.canonical.call('graph_pointers',{scope_id:p.scope_id,seeds,nodes:expanded.nodes,edges:expanded.edges,known_revision:seedQuery.known_revision,world_at_us:seedQuery.world_at_us,model_route:seedQuery.model_route});
-    })().catch(()=>{coverage.push('graph_degraded');return [];});
+    })().catch(()=>{pushCoverage('graph_degraded');return [];});
     try {
       const host = p.host || this.configuration.host,
         identity = await this.identity(host, guard),
@@ -915,43 +930,52 @@ export class MemoryService {
       try {
         this.spaces.set(ollamaHost(host), { model: this.configuration.embedding_model, at: Date.now(), dimension: vector.length, fingerprint });
       } catch { /* test fixtures may use synthetic hosts */ }
-      const pending = await this.canonical.call("pending_artifacts", {
-        scope_id: p.scope_id,
-        fingerprint, cloud: this.cloudEmbeddings(),
-      }, guard);
-      if (pending.length) {
-        const vectors = await this.embed(
-          host,
-          pending.map((a: Row) => a.text),
-          "document",
-          guard,
-        );
-        for (let i = 0; i < pending.length; i++) {
-          const a = pending[i];
-          if (vectors[i].length !== vector.length)
-            throw new Error("Embedding dimension changed");
-          await this.canonical.call("embedding_save", {
-            artifact_id: a.id,
-            content_revision: a.content_revision,
-            erasure_epoch: a.erasure_epoch,
-            fingerprint,
-            generation: "1",
-            point_id: pointId(a.id, a.content_revision, fingerprint, 1),
-            vector: vectors[i],
-          });
+      try {
+        const pending = await this.canonical.call("pending_artifacts", {
+          scope_id: p.scope_id,
+          fingerprint,
+          cloud: this.cloudEmbeddings(),
+          exclude_observation_ids: p.exclude_observation_ids,
+          recent_session_id: p.recent_session_id,
+        }, guard);
+        if (pending.length) {
+          const vectors = await this.embed(
+            host,
+            pending.map((a: Row) => a.text),
+            "document",
+            guard,
+          );
+          for (let i = 0; i < pending.length; i++) {
+            const a = pending[i];
+            if (vectors[i].length !== vector.length)
+              throw new Error("Embedding dimension changed");
+            await this.canonical.call("embedding_save", {
+              artifact_id: a.id,
+              content_revision: a.content_revision,
+              erasure_epoch: a.erasure_epoch,
+              fingerprint,
+              generation: "1",
+              point_id: pointId(a.id, a.content_revision, fingerprint, 1),
+              vector: vectors[i],
+            });
+          }
         }
+      } catch (error: any) {
+        signal?.throwIfAborted();
+        pushCoverage(error?.code === "POLICY_DENIED" ? "semantic_route_denied" : "semantic_degraded");
       }
       // Preserve the durable overlay before optional projection setup/query can
-      // exhaust the deadline. An unavailable projection must not discard local hits.
+      // exhaust the deadline. An unavailable projection or slow pending embed
+      // must not discard local hits for the already-computed query vector.
       const overlay = await this.canonical.call("embedding_search", {
         scope_id: p.scope_id,
         fingerprint,
         vector,
-      }, guard);
+      }, cancel);
       semantic = overlay.hits;
       // Automatic recall keeps a semantic match only above this query's own similarity floor.
       if (p.relevance_floor === true) semanticFloor = overlay.floor;
-      if (await this.hasExternalVector()) {
+      if (externalVector) {
         try {
           const health = await this.canonical.call("health", {}, guard);
           // Collection preparation shares the retrieval deadline; expiry degrades to canonical recall.
@@ -972,17 +996,17 @@ export class MemoryService {
           });
           semantic = [...hits.map((h) => ({ ...h.metadata, score: h.score })), ...semantic];
         } catch {
-          coverage.push("semantic_projection_unavailable");
+          pushCoverage("semantic_projection_unavailable");
         }
       }
     } catch (error: any) {
       signal?.throwIfAborted();
-      coverage.push(error?.code === "POLICY_DENIED" ? "semantic_route_denied" : "semantic_degraded");
+      pushCoverage(error?.code === "POLICY_DENIED" ? "semantic_route_denied" : "semantic_degraded");
     }
     const { host, ...query } = p;
     const graphIds=await graphPromise;
     // Setup that outlived the deadline must not keep the foreground waiting on stragglers.
-    if (guard.aborted && !signal?.aborted && !coverage.includes("deadline_partial")) coverage.push("deadline_partial");
+    if (guard.aborted && !signal?.aborted) pushCoverage("deadline_partial");
     const settings=this.reviewSettings,rank=settings.profile.mode==='automatic'&&settings.profile.rerank&&(!!settings.profile.reviewModel||!!this.configuration.voyage_rerank_model);
     let result = await this.canonical.call(
       "retrieve",
@@ -992,6 +1016,7 @@ export class MemoryService {
         semantic_ids: semantic,
         graph_ids:graphIds,
         backend_coverage: coverage,
+        local_backends: localBackends,
         ...(semanticFloor !== null ? { semantic_floor: semanticFloor } : {}),
         deadline_ms: Math.max(25, deadline - (performance.now() - time)),
       },
@@ -1011,7 +1036,7 @@ export class MemoryService {
       }catch(e){strategy='fallback_'+errorCode(e);}
       // Reranking never grants access. Re-run baseline hydration even after failure
       // so a concurrent forget, correction or route change cannot reuse stale text.
-      result=await this.canonical.call('retrieve',{...query,semantic_ids:semantic,graph_ids:graphIds,backend_coverage:coverage,
+      result=await this.canonical.call('retrieve',{...query,semantic_ids:semantic,graph_ids:graphIds,backend_coverage:coverage,local_backends:localBackends,
         ...(semanticFloor!==null?{semantic_floor:semanticFloor}:{}),review_order:ordered,review_revision:settings.revision,deadline_ms:Math.max(25,deadline-(performance.now()-time))},signal);
       result.metrics.ranking={strategy,formula:'rrf-v1',prior,route:fingerprint,usage,latency_ms:Math.round(performance.now()-rankingStarted)};
     }
@@ -1145,10 +1170,19 @@ export class MemoryService {
     if(method==='models_probe'){
       const binding=bindingSchema.parse(p.binding||this.reviewSettings.profile.reviewModel);
       const settings=this.reviewSettings,guard=AbortSignal.any([AbortSignal.timeout(settings.profile.timeoutMs),this.reviewController.signal,...(signal?[signal]:[])]);
-      const probe=await this.review.router.probe(binding,'cloud_allowed',settings.profile.allowCloudCuration,guard,
-        async(route,input)=>{await this.canonical.call('curation_reserve',{task:'probe',config_revision:settings.revision,input,output:route.maxOutputTokens,route:route.fingerprint},guard);});
-      await this.canonical.call('curation_evaluation_record',{fingerprint:probe.route.fingerprint,dataset:'capability-probe',result:{...probe,qualified:false}});
-      return probe;
+      let reservation:string|undefined;
+      try {
+        const probe=await this.review.router.probe(binding,'cloud_allowed',settings.profile.allowCloudCuration,guard,
+          async(route,input)=>{const r=await this.canonical.call('curation_reserve',{task:'probe',config_revision:settings.revision,input,output:route.maxOutputTokens,route:route.fingerprint},guard);reservation=r.id;},
+          Math.min(settings.profile.outputLimit, 1024));
+        if(reservation&&probe.usage)await this.canonical.call('curation_settle',{id:reservation,input:probe.usage.inputTokens,output:probe.usage.outputTokens}).catch(()=>{});
+        const {usage:_usage,...recorded}=probe;
+        await this.canonical.call('curation_evaluation_record',{fingerprint:probe.route.fingerprint,dataset:'capability-probe',result:{...recorded,qualified:false}});
+        return recorded;
+      } catch (error: any) {
+        if(reservation&&error?.usage)await this.canonical.call('curation_settle',{id:reservation,input:error.usage.inputTokens,output:error.usage.outputTokens}).catch(()=>{});
+        throw error;
+      }
     }
     if(method==='models_evaluate')return this.review.evaluate(p,this.reviewSettings,AbortSignal.any([this.reviewController.signal,...(signal?[signal]:[])]));
     if(method==='curation_apply'){

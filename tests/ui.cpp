@@ -219,6 +219,8 @@ private slots:
         QVERIFY(!layoutPath.contains("/.local/state/pal/"));
         QVERIFY(!layoutPath.contains("/.local/state/cere/"));
         QVERIFY(QFileInfo::exists(data.path() + "/runtime/broker.sock"));
+        QTRY_VERIFY(item("workspaceScene"));
+        QTRY_COMPARE(item("workspaceScene")->property("mode").toString(), QString("Landscape"));
     }
 
     void onboardingCommitsAfterAcknowledgement() {
@@ -288,14 +290,13 @@ private slots:
         auto *search = item("settingsSearch");
         auto *page = item("settingsPage");
         QVERIFY(search && page);
-        const QStringList categories{"personality", "connections", "knowledge", "assistance", "scripts", "skills", "setups", "usage", "telemetry", "themes", "appearance", "application"};
+        const QStringList categories{"personality", "connections", "knowledge", "assistance", "scripts", "skills", "setups", "usage", "mobile", "telemetry", "themes", "appearance", "application"};
         for (const auto &id : categories) {
             QVERIFY2(item("settingsCategory_" + id), qPrintable(id));
         }
         QVERIFY(!item("settingsCategory_companion"));
         QVERIFY(!item("settingsCategory_voice"));
         QVERIFY(!item("settingsCategory_motion"));
-        QVERIFY(!item("settingsCategory_mobile"));
         search->forceActiveFocus();
         search->setProperty("text", "minecraft");
         QTRY_VERIFY(item("settingsResult_0"));
@@ -314,6 +315,26 @@ private slots:
         app->select(id);
         QTRY_VERIFY(item("composer") && item("chatWorkbench"));
         if (!item("workbenchSide")) click("chatWorkbench");
+        QTRY_VERIFY(item("workbenchSide") && item("workspaceFiles"));
+        const auto checkHeader = [this] {
+            auto *left = item("sidebarToggle");
+            auto *right = item("chatWorkbench");
+            QVERIFY(left && right);
+            const auto a = left->mapToScene(left->boundingRect().center());
+            const auto b = right->mapToScene(right->boundingRect().center());
+            const auto *side = item("workbenchSide");
+            const qreal edge = side ? side->mapToScene(QPointF()).x() : window->width();
+            QCOMPARE(a.y(), b.y());
+            QCOMPARE(a.x(), edge - b.x());
+        };
+        click("sidebarToggle");
+        QTRY_VERIFY(item("workspaceShell")->property("rail").toBool());
+        checkHeader();
+        click("chatWorkbench");
+        QTRY_VERIFY(!item("workbenchSide"));
+        checkHeader();
+        click("sidebarToggle");
+        click("chatWorkbench");
         QTRY_VERIFY(item("workbenchSide") && item("workspaceFiles"));
         QVERIFY(!item("workbenchTab_research"));
         QVERIFY(!item("workbenchTab_canvas"));
@@ -405,8 +426,72 @@ private slots:
             QCOMPARE(settings.value(key), original.value(key));
     }
 
+    void messageBubblesAndActivity() {
+        const auto capture = [&](const QString &name) {
+            const auto directory = qEnvironmentVariable("PAL_SCREENSHOTS_DIR");
+            if (directory.isEmpty()) return;
+            const auto path = directory + "/" + name + ".png";
+            QVERIFY(QDir(directory).isAbsolute() && !QFile::exists(path));
+            QTest::mouseMove(window, QPoint(window->width() - 2, 2));
+            QTest::qWait(300);
+            QVERIFY(window->grabWindow().save(path));
+        };
+        window->resize(1360, 860);
+        click("tab_Chat");
+        const auto id = call("session.create", {{"provider","codex"},{"cwd",data.path()},{"title","Client build"},{"trusted",true}}).value("id").toString();
+        QVERIFY(!id.isEmpty());
+        app->select(id);
+        QTRY_VERIFY(item("composer") && item("composer")->isEnabled());
+        QVERIFY(!call("session.send", {{"id",id},{"text","Check the client build and summarize the results."}}).contains("error"));
+        QTRY_VERIFY_WITH_TIMEOUT(app->activityCount() >= 3 && app->session().value("status") == "idle", 10000);
+        const auto user = app->messages().first().toMap().value("id").toString();
+        const auto reply = app->messages().last().toMap().value("id").toString();
+        for (const auto &key : {user, reply}) {
+            QTRY_VERIFY(item("messageBubble_" + key) && item("messageBody_" + key));
+            auto *avatar = item("messageAvatar_" + key);
+            auto *tag = item("messageTag_" + key);
+            QVERIFY(avatar && tag);
+            QCOMPARE(avatar->width(), avatar->height());
+            QCOMPARE(avatar->property("radius").toReal(), avatar->width() / 2);
+            for (auto *surface : {avatar, tag}) {
+                const auto fill = surface->property("color").value<QColor>();
+                QVERIFY(fill.alpha() > 0 && fill.alpha() < 255 && fill.lightness() < 50);
+            }
+            const auto fill = item("messageBubble_" + key)->property("color").value<QColor>();
+            if (key == user) QVERIFY(fill.green() > fill.blue() && fill.green() > fill.red() && fill.lightness() < 100);
+            else QVERIFY(fill.lightness() > 220);
+            QCOMPARE(item("messageBody_" + key)->property("color").value<QColor>(), QColor(key == user ? Qt::white : Qt::black));
+        }
+        QTRY_VERIFY(item("activityToggle") && item("activityCount"));
+        QTRY_VERIFY(item("activityCount")->property("text").toString().contains(QString::number(app->activityCount())));
+        QTRY_VERIFY(item("activityStatus") && item("activityStatus")->property("text") == "Complete");
+        QVERIFY(item("activityToggle")->height() >= 36);
+        QTRY_VERIFY_WITH_TIMEOUT(app->toast().isEmpty(), 10000);
+        capture("bubbles");
+        item("activityToggle")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(item("toolActivity") && item("toolActivity")->property("count").toInt() > 0);
+        capture("activity-open");
+        click("activitySearchToggle");
+        QTRY_VERIFY(item("activitySearch"));
+        item("activitySearch")->setProperty("text","gradlew");
+        QTRY_COMPARE(item("toolActivity")->property("count").toInt(), 2);
+        window->resize(720,520);
+        QTRY_VERIFY(item("toolActivity")->height() >= 60);
+        capture("activity-narrow");
+        click("activityToggle");
+        QTRY_VERIFY(!item("toolActivity"));
+        QTRY_VERIFY(item("activityCount") && item("activityStatus"));
+        QVERIFY(!item("activityCount")->property("truncated").toBool());
+        capture("bubbles-narrow");
+        window->resize(1360,860);
+    }
+
     void deepslateSelectionsDraftsAndRestart() {
         window->resize(1360, 860);
+        click("tab_Settings");
+        click("settingsCategory_themes");
+        click("theme_Deepslate");
         click("tab_Chat");
         const auto first = createSession("ollama","A long title to verify two line wrapping and selection without an idle badge","fixture-chat:latest");
         const auto second = createSession("ollama","Second session","fixture-chat:latest");
@@ -457,6 +542,7 @@ private slots:
         window->resize(1360,860);
         app->select(first);
         QTRY_VERIFY(item("workspaceShell") && item("composer"));
+        QTRY_COMPARE(item("workspaceScene")->property("mode").toString(),QString("Solid"));
         QTRY_COMPARE(item("workspaceShell")->property("sidebarWidth").toInt(),60);
         click("sidebarToggle");
         QTRY_COMPARE(item("workspaceShell")->property("sidebarWidth").toInt(),288);
@@ -476,6 +562,8 @@ private slots:
         });
         QVERIFY(!call("settings.update",{{"reducedMotion",false},{"quiet",false}}).contains("error"));
         click("tab_Settings");
+        click("settingsCategory_themes");
+        click("theme_Original");
         click("settingsCategory_appearance");
         QTRY_VERIFY(item("backgroundStyle"));
         auto *scene = item("workspaceScene");
@@ -486,12 +574,12 @@ private slots:
         QTRY_COMPARE(scene->property("mode").toString(),QString("Panorama"));
         QTRY_VERIFY(scene->property("panning").toBool());
         QSettings saved(app->layoutSettingsUrl().toLocalFile(), QSettings::IniFormat);
-        QTRY_COMPARE((saved.sync(), saved.value("appearance/atmosphere").toString()),QString("Panorama"));
+        QTRY_COMPARE((saved.sync(), saved.value("appearance/originalAtmosphere").toString()),QString("Panorama"));
         QVERIFY(!call("settings.update",{{"reducedMotion",true}}).contains("error"));
         QTRY_VERIFY(!scene->property("panning").toBool());
         click("appearanceReset");
-        QTRY_COMPARE(scene->property("mode").toString(),QString("Solid"));
-        QTRY_COMPARE((saved.sync(), saved.value("appearance/atmosphere").toString()),QString("Solid"));
+        QTRY_COMPARE(scene->property("mode").toString(),QString("Landscape"));
+        QTRY_COMPARE((saved.sync(), saved.value("appearance/originalAtmosphere").toString()),QString("Landscape"));
         click("tab_Chat");
     }
 
@@ -509,6 +597,8 @@ private slots:
         QTest::keyClick(window,Qt::Key_Return);
         QTRY_VERIFY(item("themePreset"));
         QCOMPARE(item("settingsPage")->property("category").toString(),QString("themes"));
+        QCOMPARE(item("themePreset")->property("currentText").toString(),QString("Original"));
+        click("theme_Deepslate");
         QCOMPARE(item("themePreset")->property("currentText").toString(),QString("Deepslate"));
         click("theme_Original");
         QTRY_COMPARE(item("themePreset")->property("currentText").toString(),QString("Original"));
@@ -548,9 +638,9 @@ private slots:
         QTRY_COMPARE(item("themePreset")->property("currentText").toString(),QString("Classic"));
         QTRY_COMPARE(item("workspaceScene")->property("mode").toString(),QString("Solid"));
         click("themeReset");
-        QTRY_COMPARE((saved.sync(),saved.value("appearance/preset").toString()),QString("Deepslate"));
+        QTRY_COMPARE((saved.sync(),saved.value("appearance/preset").toString()),QString("Original"));
         click("settingsCategory_appearance");
-        QTRY_COMPARE(item("typePreset")->property("currentText").toString(),QString("Hybrid"));
+        QTRY_COMPARE(item("typePreset")->property("currentText").toString(),QString("Classic"));
         click("tab_Chat");
     }
 
@@ -596,6 +686,7 @@ private slots:
         click("sendMessage");
         QTRY_VERIFY_WITH_TIMEOUT(item("stopMessage") && !app->messages().isEmpty() &&
             app->messages().last().toMap().value("text").toString().contains("Reply in progress"),10000);
+        QTRY_VERIFY(item("activityStatus") && item("activityStatus")->property("text") == "Responding");
         click("stopMessage");
         QTRY_VERIFY_WITH_TIMEOUT(!item("stopMessage") && item("sendMessage"),10000);
     }

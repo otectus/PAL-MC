@@ -1,0 +1,3813 @@
+{
+  "protocol": {
+    "major": 1,
+    "minor": 1
+  },
+  "path": "/mobile/v1",
+  "subprotocol": "pmc.mobile.v1",
+  "encoding": "RFC8785 canonical JSON; SHA256 digests and P256 SHA256withECDSA DER signatures use unpadded base64url. Public keys are X509 SPKI DER base64url.",
+  "pairing": {
+    "uri": "pmc-pair://v1/<base64url(canonical JSON)>",
+    "offer": {
+      "type": "offer",
+      "v": 1,
+      "desktopId": "uuid",
+      "name": "PAL for MC",
+      "certificate": "DER base64url",
+      "spki": "sha256(SPKI bytes)",
+      "identityKey": "SPKI base64url",
+      "endpoints": [
+        "wss://192.168.1.2:8445/mobile/v1"
+      ],
+      "pairingId": "uuid",
+      "nonce": "32 bytes base64url",
+      "expiresAt": 0,
+      "signature": "DER base64url",
+      "actionAuthentication": "biometric | trusted-device (optional; absent means biometric)",
+      "replacesDeviceId": "optional UUID of the existing phone being replaced on the same desktop",
+      "responseReturn": "optional 'network' — the gateway listens for the offer's lifetime and takes the answer over pinned TLS",
+      "accessRole": "owner | observer (optional, signed; absent means limited)"
+    },
+    "offerSignatureTranscript": {
+      "domain": "pmc.mobile.pair.offer.v1",
+      "offer": "entire offer object without signature"
+    },
+    "responseBody": {
+      "type": "response",
+      "v": 1,
+      "desktopId": "uuid",
+      "pairingId": "uuid",
+      "offerDigest": "digest of complete signed offer",
+      "nonce": "offer nonce",
+      "deviceId": "uuid",
+      "name": "Phone",
+      "keyVersion": 1,
+      "connectionKey": "SPKI base64url",
+      "actionKey": "SPKI base64url",
+      "deviceNonce": "32 bytes base64url"
+    },
+    "responseSignatureTranscript": {
+      "domain": "pmc.mobile.pair.response.v1",
+      "response": "responseBody"
+    },
+    "response": "responseBody plus connectionProof and actionProof signatures of responseSignatureTranscript using respective keys",
+    "sas": "SHA256 UTF8(offerDigest + '.' + digest(complete signed response)); first six bytes index sas-words.json; join words with spaces",
+    "maximumUriBytes": 2000,
+    "replacement": "A signed replacesDeviceId must match the saved desktop/device. Replacement reuses project IDs, revokes old authority, preserves local drafts/cache, and requires reconciliation of pending commands first. Policy is chosen locally in the signed offer, not supplied by the phone.",
+    "networkReturn": {
+      "frame": {
+        "v": 1,
+        "type": "pair.response",
+        "response": "pmc-pair://v1/<signed response>"
+      },
+      "replies": [
+        "{v:1,type:'pair.received',pairingId,expiresAt} then, on the same socket, {v:1,type:'pair.confirmed'} or {v:1,type:'pair.closed',reason:'expired'|'cancelled'|'replaced'|'contested'|'refused',message?}"
+      ],
+      "notes": "Sent on /mobile/v1 before hello, pinned to the offer's certificate. Only for an offer with responseReturn 'network'; the desktop still shows the six words and the owner confirms there. The same answer may be sent again after a lost connection; an answer the desktop already confirmed is answered pair.confirmed at once. A second, different answer voids the offer. The listener closes when the offer ends unless a paired device keeps it open."
+    }
+  },
+  "authentication": {
+    "hello": {
+      "v": 1,
+      "type": "hello",
+      "protocolMin": 0,
+      "protocolMax": 0,
+      "desktopId": "uuid",
+      "deviceId": "uuid",
+      "keyVersion": 1,
+      "clientNonce": "32 bytes base64url",
+      "appVersion": "0.1.0"
+    },
+    "challenge": {
+      "challengeId": "uuid",
+      "serverNonce": "32 bytes base64url",
+      "epoch": "uuid",
+      "audience": "desktopId",
+      "expiresAt": 0
+    },
+    "challengeFrame": "challenge plus v:1,type:auth.challenge",
+    "transcript": {
+      "domain": "pmc.mobile.auth.v1",
+      "helloDigest": "digest of entire hello frame",
+      "challenge": "challenge without v/type",
+      "desktopId": "uuid",
+      "deviceId": "uuid",
+      "keyVersion": 1,
+      "epoch": "uuid"
+    },
+    "reply": {
+      "v": 1,
+      "type": "auth",
+      "challengeId": "uuid",
+      "signature": "connection key DER base64url"
+    },
+    "welcome": {
+      "v": 1,
+      "type": "welcome",
+      "desktopId": "uuid",
+      "authSessionId": "uuid",
+      "expiresAt": 0,
+      "epoch": "uuid",
+      "scopeVersion": "1",
+      "protocol": {
+        "major": 1,
+        "minor": 1
+      },
+      "sendAuthentication": "connection-key (optional; absence means legacy action-key send proofs)",
+      "operations": [],
+      "limits": {
+        "maxFrameBytes": 1048576
+      },
+      "brokerBuild": "<version>[+<12-hex commit>[.dirty]]/pmc-mobile-v1 (for people and diagnostics; compare features, not this string)",
+      "actionAuthentication": "biometric | trusted-device (optional; absent means biometric)",
+      "build": {
+        "version": "0.1.0",
+        "commit": "40-hex source commit or null when unknown",
+        "dirty": "true when built from modified tracked files; null when unknown"
+      },
+      "features": [
+        "activity.page",
+        "sessions.batch",
+        "search.ids",
+        "message.sources",
+        "citations.display",
+        "agent.refs",
+        "captures",
+        "drafts.desktopAttachments",
+        "messages.bookmarks",
+        "workflows.status",
+        "sessions.behavior",
+        "desktop.workspace",
+        "memory.health",
+        "sessions.focusTerminal",
+        "history.claude",
+        "sessions.toolsState",
+        "sessions.routeRevision",
+        "models.listing",
+        "models.uses",
+        "workbench.takeover",
+        "time.context.v1",
+        "wake.v1",
+        "owner.policy.v1",
+        "workbench.remote.v1",
+        "artifacts.transfer.v1",
+        "settings.owner.v1",
+        "terminal.v1",
+        "provider.inference.v1",
+        "provider.bridge.v1",
+        "minecraft.v1"
+      ],
+      "role": "observer | limited | owner — the stored role; a connection acts as an owner only after client.features declares owner.policy.v1"
+    }
+  },
+  "actions": {
+    "challengeParams": {
+      "method": "sessions.send",
+      "paramsDigest": "digest(params)",
+      "commandId": "uuid"
+    },
+    "challengeResult": {
+      "challengeId": "uuid",
+      "nonce": "32 bytes base64url",
+      "expiresAt": 0
+    },
+    "transcript": {
+      "domain": "pmc.mobile.action.v1",
+      "desktopId": "uuid",
+      "deviceId": "uuid",
+      "keyVersion": 1,
+      "scopeVersion": "1",
+      "epoch": "uuid",
+      "authSessionId": "uuid",
+      "challengeId": "uuid",
+      "nonce": "challenge nonce",
+      "method": "sessions.send",
+      "paramsDigest": "digest(params)",
+      "commandId": "uuid"
+    },
+    "proof": {
+      "challengeId": "uuid",
+      "signature": "action key DER base64url; sessions.send also accepts connection key DER base64url when welcome sendAuthentication is connection-key"
+    },
+    "proofKeys": {
+      "sessions.send": "connection key or legacy action key",
+      "all other signedMethods": "action key only"
+    },
+    "signedMethods": [
+      "approvals.answer except deny/cancel",
+      "attachments.begin",
+      "attachments.commit",
+      "captures.attach",
+      "captures.start",
+      "desktop.execute",
+      "memory.clear",
+      "memory.correct",
+      "memory.forget",
+      "memory.freezeEpisode",
+      "memory.identity",
+      "memory.identityUndo",
+      "memory.resolveConflict",
+      "memory.save",
+      "owner.backup.create",
+      "owner.collections.addArtifact",
+      "owner.collections.addSource",
+      "owner.collections.addUrl",
+      "owner.collections.bind",
+      "owner.collections.create",
+      "owner.collections.delete",
+      "owner.collections.index",
+      "owner.collections.removeSource",
+      "owner.collections.update",
+      "owner.connections.check",
+      "owner.connections.reassign",
+      "owner.connections.remove",
+      "owner.connections.save",
+      "owner.credentials.set",
+      "owner.customTools.credential",
+      "owner.devices.revoke",
+      "owner.devices.setRole",
+      "owner.extensions.importApply",
+      "owner.extensions.oauthSignOut",
+      "owner.extensions.oauthStart",
+      "owner.extensions.resolveWrite",
+      "owner.extensions.secret",
+      "owner.mc.links.add",
+      "owner.mc.links.remove",
+      "owner.mc.links.setPolicy",
+      "owner.mc.profile.save",
+      "owner.models.delete",
+      "owner.models.pull",
+      "owner.originalFiles.remove",
+      "owner.originalFiles.upload",
+      "owner.power.start",
+      "owner.profile.set",
+      "owner.projects.save",
+      "owner.providerBridge.chat",
+      "owner.providerBridge.embeddings",
+      "owner.providerInference.mistralOcr",
+      "owner.providerInference.run",
+      "owner.recipes.createDraft",
+      "owner.results.verify",
+      "owner.sessions.branch",
+      "owner.sessions.capabilities",
+      "owner.sessions.delete",
+      "owner.sessions.workOn",
+      "owner.settings.patch",
+      "owner.setups.apply",
+      "owner.setups.delete",
+      "owner.setups.save",
+      "owner.setups.start",
+      "owner.skills.enable",
+      "owner.skills.importArtifact",
+      "owner.skills.importPath",
+      "owner.skills.importRepository",
+      "owner.skills.remove",
+      "owner.specialists.delete",
+      "owner.specialists.save",
+      "owner.specialists.setConcurrency",
+      "owner.usage.setPolicy",
+      "owner.workspace.historyErase",
+      "sessions.configure",
+      "sessions.create",
+      "sessions.focusTerminal",
+      "sessions.handoffCreate",
+      "sessions.import",
+      "sessions.send",
+      "settings.patch",
+      "terminal.acquireControl",
+      "terminal.create",
+      "timers.cancel",
+      "transfers.upload",
+      "view.start",
+      "workbench.addRoot",
+      "workbench.artifacts.bundle",
+      "workbench.artifacts.export",
+      "workbench.artifacts.extract",
+      "workbench.artifacts.remove",
+      "workbench.changes.apply",
+      "workbench.changes.propose",
+      "workbench.changes.purge",
+      "workbench.changes.undo",
+      "workbench.codelab.assist",
+      "workbench.codelab.export",
+      "workbench.codelab.exportRows",
+      "workbench.codelab.grant",
+      "workbench.codelab.run",
+      "workbench.codelab.save",
+      "workbench.codelab.sessionRestart",
+      "workbench.codelab.sessionRun",
+      "workbench.codelab.sessionStart",
+      "workbench.commands.run",
+      "workbench.conversationRoot",
+      "workbench.grantEdits",
+      "workbench.images.analyze",
+      "workbench.images.contactSheet",
+      "workbench.images.generate",
+      "workbench.images.mask",
+      "workbench.images.saveEdit",
+      "workbench.images.sketch",
+      "workbench.images.transform",
+      "workbench.operations.retry",
+      "workbench.references.keep",
+      "workbench.updateRoot"
+    ]
+  },
+  "request": {
+    "v": 1,
+    "type": "request",
+    "id": "uuid",
+    "method": "operation",
+    "params": {},
+    "commandId": "uuid for ALL mutations",
+    "proof": "required only for signed methods"
+  },
+  "response": {
+    "v": 1,
+    "type": "response",
+    "id": "uuid",
+    "result": {}
+  },
+  "error": {
+    "v": 1,
+    "type": "response",
+    "id": "uuid",
+    "error": {
+      "code": "REVISION_CONFLICT",
+      "message": "Review the current revision.",
+      "retryable": false
+    }
+  },
+  "event": {
+    "v": 1,
+    "type": "event",
+    "eventId": "uuid",
+    "cursor": "opaque",
+    "name": "message.upsert",
+    "resourceRevision": "1",
+    "data": {}
+  },
+  "operations": {
+    "sync.open": {
+      "params": {
+        "resumeCursor": "optional",
+        "selectedSessionId": "optional"
+      },
+      "result": {
+        "cursor": "opaque",
+        "sessions": [],
+        "approvals": [],
+        "projects": [],
+        "providers": {},
+        "permissions": {},
+        "settings": {},
+        "messages": [],
+        "sessionIds": [],
+        "nextSessionOffset": null,
+        "messagesBefore": null
+      }
+    },
+    "sync.ack": {
+      "params": {
+        "cursor": "opaque"
+      },
+      "result": true
+    },
+    "sessions.list": {
+      "params": {
+        "filter": "optional",
+        "offset": 0,
+        "withIds": "optional false; requires feature search.ids"
+      },
+      "result": {
+        "items": [],
+        "nextOffset": null,
+        "total": 0,
+        "ids": "only with withIds: every matching session uuid in order, at most 5000",
+        "idsTruncated": "only with withIds"
+      }
+    },
+    "sessions.get": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": "session"
+    },
+    "sessions.batch": {
+      "params": {
+        "sessionIds": "1-50 uuids"
+      },
+      "result": {
+        "items": "session summaries still in scope (draftIncluded:false)",
+        "missing": "requested uuids no longer in this device’s scope"
+      }
+    },
+    "projects.list": {
+      "params": {},
+      "result": [
+        {
+          "id": "uuid",
+          "name": "project",
+          "path": "approved absolute project path"
+        }
+      ]
+    },
+    "sessions.create": {
+      "params": {
+        "provider": "codex|claude|ollama|antigravity|openai|anthropic|google|azure_openai|deepseek|mistral|xai|perplexity|openrouter|huggingface|litellm|forge|edenai|compatible",
+        "projectId": "uuid (or cwd)",
+        "title": "optional",
+        "model": "optional",
+        "effort": "optional",
+        "tools": false,
+        "cwd": "optional absolute desktop folder (owner phones, owner.policy.v1)",
+        "capabilities": "optional {files, images, analysis, host} (owner phones; host runs commands as the desktop account)",
+        "connectionId": "optional explicitly granted account UUID",
+        "providerOptions": "optional validated provider settings"
+      },
+      "result": "session"
+    },
+    "sessions.messages": {
+      "params": {
+        "sessionId": "uuid",
+        "before": "optional message id",
+        "limit": 100
+      },
+      "result": {
+        "items": [],
+        "before": null
+      }
+    },
+    "sessions.messagePart": {
+      "params": {
+        "sessionId": "uuid",
+        "messageId": "opaque",
+        "revision": "string",
+        "part": 0
+      },
+      "result": {
+        "messageId": "opaque",
+        "revision": "string",
+        "part": 0,
+        "count": 1,
+        "content": "text",
+        "encoding": "unicode-scalar"
+      }
+    },
+    "sessions.handoffPreview": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": {
+        "sourceSessionId": "uuid",
+        "sourceDigest": "hash",
+        "draft": "reviewed recent transcript",
+        "shortened": false
+      }
+    },
+    "sessions.handoffCreate": {
+      "params": {
+        "sourceSessionId": "uuid",
+        "sourceDigest": "hash",
+        "draft": "1..100000 UTF16 units",
+        "projectId": "uuid",
+        "provider": "codex|claude|ollama|antigravity|openai|anthropic|google|azure_openai|deepseek|mistral|xai|perplexity|openrouter|huggingface|litellm|forge|edenai|compatible",
+        "model": "optional",
+        "effort": "optional",
+        "tools": false
+      },
+      "result": "new restrictive session DTO, draft only"
+    },
+    "sessions.history": {
+      "params": {
+        "projectId": "uuid",
+        "provider": "optional 'codex' (default) | 'claude' (feature history.claude; Claude needs restricted mode) | 'antigravity' (full-access owner phones)"
+      },
+      "result": "sanitized stopped Codex threads, Claude Code conversations, or AntiGravity ACP sessions in the project, as single-use tickets {id,title,provider,projectId}; no raw native IDs"
+    },
+    "sessions.import": {
+      "params": {
+        "historyId": "uuid",
+        "externalWriterStopped": true
+      },
+      "result": "new restrictive session DTO of the ticket's provider"
+    },
+    "sessions.send": {
+      "params": {
+        "sessionId": "uuid",
+        "text": "message",
+        "attachments": [],
+        "webSearch": false,
+        "expectedDraftRevision": "0",
+        "expectedConfigRevision": "0",
+        "desktopAttachments": "optional [{id, sha256}] — the desktop draft's attachments exactly as reviewed (feature drafts.desktopAttachments); refused if unreviewed or changed, and for queued sends",
+        "expectedRouteRevision": "optional — the session's routeRevision as reviewed (feature sessions.routeRevision)",
+        "workbenchAcknowledged": "optional ['files'|'images'|'analysis'] — exactly the session's workbenchFamilies the phone showed would pause (feature workbench.takeover); required to take over such a conversation",
+        "references": "optional typed Workbench references [{kind, ...}] resolved and checked on the desktop at send (owner phones)",
+        "originalFiles": "optional provider file handle UUIDs (up to 4) previously returned by owner.originalFiles.upload; bound to this conversation, provider account and account revision",
+        "clientContext": "optional {timeZone: IANA zone, locale?} — the zone to read this message's dates in (feature time.context.v1). It carries no clock and changes no setting; an unsupported zone is ignored and labelled. Part of the signed parameters, so a retry repeats it exactly"
+      },
+      "result": {
+        "commandId": "uuid",
+        "status": "accepted | queued (Ollama follow-up)",
+        "turnId": "uuid"
+      }
+    },
+    "sessions.stop": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": true
+    },
+    "sessions.disconnect": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": true
+    },
+    "sessions.read": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": "session summary with unread:false; clears Unread for every client"
+    },
+    "sessions.rename": {
+      "params": {
+        "sessionId": "uuid",
+        "title": "title",
+        "expectedRevision": "0"
+      },
+      "result": "session"
+    },
+    "sessions.organize": {
+      "params": {
+        "sessionId": "uuid",
+        "expectedRevision": "0",
+        "pinned": "optional boolean",
+        "archived": "optional boolean"
+      },
+      "result": "session"
+    },
+    "drafts.get": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": {
+        "text": "draft",
+        "revision": "0"
+      }
+    },
+    "drafts.put": {
+      "params": {
+        "sessionId": "uuid",
+        "text": "draft",
+        "expectedRevision": "0",
+        "desktopAttachmentIds": "optional uuid[] — the desktop draft attachments this phone shows and keeps; omitted, a draft with attachments cannot change"
+      },
+      "result": {
+        "text": "draft",
+        "revision": "1",
+        "draftAttachments": "[{id,name,kind,mime,size,sha256}] kept in the draft"
+      }
+    },
+    "drafts.attachmentPreview": {
+      "params": {
+        "sessionId": "uuid",
+        "attachmentId": "uuid"
+      },
+      "result": "text: {attachmentId,kind:'text',name,sha256,text (first 32768 chars),truncated}; image (needs capture.preview): {attachmentId,kind:'image',name,readId,size,mime:'image/jpeg',sha256,imageDigest,expiresAt}, read with attachments.read"
+    },
+    "messages.bookmark": {
+      "params": {
+        "sessionId": "uuid",
+        "messageId": "string",
+        "bookmarked": "boolean"
+      },
+      "result": "the message DTO with bookmarked:true when pinned (absent otherwise); shared with desktop bookmarks"
+    },
+    "messages.bookmarks": {
+      "params": {
+        "sessionId": "optional uuid",
+        "limit": "default 50, at most 50"
+      },
+      "result": "{items:[message DTO + sessionTitle]} newest pin first, in-scope conversations only"
+    },
+    "sessions.behavior": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": "{source:'session'|'project'|'global', profile:{label}|null, posture:{label,pinned}|null, standingInstructions:boolean, warnings:string[]}"
+    },
+    "time.now": {
+      "params": {
+        "sessionId": "uuid",
+        "timeZone": "optional IANA zone"
+      },
+      "result": "{schema:1, sampledAtMs, utcIso, localIso, timeZone, zoneSource: conversation|fixed-preference|message-device|broker-system|utc-fallback|explicit-query|schedule, localDate, localTime, weekday, offsetSeconds, clockSource: 'broker-system', clockStatus: normal|discontinuity-observed|unknown, clockRevision, reason?, enabled, conversationTiming}; the desktop's clock, never the phone's"
+    },
+    "time.elapsed": {
+      "params": {
+        "sessionId": "uuid",
+        "anchor": "previous_user_message|previous_assistant_reply|current_turn|session_created|message",
+        "messageId": "only with the message anchor"
+      },
+      "result": "{schema:1, status: available|unknown|inconsistent, anchorKind, anchorId?, anchor?, fromMs?, toMs, durationMs?, basis: process-monotonic|wall-clock-estimate|unknown, includesInactivity, includesSuspend: boolean|null, reason?}; events of this conversation only"
+    },
+    "sessions.timeZone": {
+      "params": {
+        "sessionId": "uuid",
+        "timeZone": "IANA zone, or null to follow the desktop's setting",
+        "expectedConfigRevision": "0"
+      },
+      "result": "session"
+    },
+    "workflows.status": {
+      "params": {
+        "sessionId": "uuid",
+        "limit": "default 10, at most 20"
+      },
+      "result": "{results:[{id,time,providerOutcome,verification,gate,editedSinceCheck,uncertainty,checks:[{label,status,exitCode?}]}], schedules:[{id,label,enabled,revision,next,lastRun}]} — the provider's report is kept apart from PAL's verification"
+    },
+    "sessions.focusTerminal": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": "{message:'Window focused'}; linked conversations only, windows category, window revalidated (DESKTOP_UNAVAILABLE when gone)"
+    },
+    "desktop.workspace": {
+      "params": {
+        "projectId": "uuid"
+      },
+      "result": "{state:'in-project'|'elsewhere'|'unknown'|'unavailable', freshness, relativePath? (in-project only), verifiedCheckout?, unknown:string[], reason?} — fresh observations only; no titles, commands or outside paths"
+    },
+    "memory.health": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": "{enabled,state,degraded,extraction:'ok'|'failing'|'unknown',embedding:'ok'|'failing'|'unknown',projections:[{backend,status}]} — no endpoints, model names or error text"
+    },
+    "providers.models": {
+      "params": {
+        "provider": "codex|claude|ollama|antigravity|openai|anthropic|google|azure_openai|deepseek|mistral|xai|perplexity|openrouter|huggingface|litellm|forge|edenai|compatible",
+        "sessionId": "optional — the conversation's own route: its Ollama host or named compatible connection",
+        "listing": "optional true — answer {items, unlisted} (feature models.listing)",
+        "operation": "optional — the use a model is wanted for (chat when absent)",
+        "task": "with operation inference — a Hugging Face task (feature models.uses)",
+        "connectionId": "optional authorized account UUID"
+      },
+      "result": "[] of models, or {items, unlisted} with listing; a compatible catalog's capabilities are the route's declaration. A model may carry detail (context, price and what it reads, in words), free and expires; price and parameter tables stay on the desktop, and an answer is kept under a megabyte by leaving out descriptions and then the end of the list"
+    },
+    "sessions.configure": {
+      "params": {
+        "sessionId": "uuid",
+        "model": "model",
+        "effort": "optional; omitted keeps the current value for the same model",
+        "tools": "optional (feature sessions.toolsState); omitted keeps the current value",
+        "expectedConfigRevision": "0",
+        "expectedRouteRevision": "optional — the session's routeRevision as reviewed (feature sessions.routeRevision)",
+        "connectionId": "optional account UUID",
+        "destinationReviewed": "required to switch accounts",
+        "providerOptions": "optional validated provider settings"
+      },
+      "result": "session"
+    },
+    "approvals.list": {
+      "params": {},
+      "result": []
+    },
+    "approvals.get": {
+      "params": {
+        "approvalId": "uuid"
+      },
+      "result": "approval"
+    },
+    "approvals.answer": {
+      "params": {
+        "approvalId": "uuid",
+        "revision": "1",
+        "digest": "proposal hash",
+        "choice": "allow|deny|answer|cancel",
+        "answers": {
+          "questionId": {
+            "answers": [
+              "string"
+            ]
+          }
+        }
+      },
+      "result": true
+    },
+    "approvals.preview": {
+      "params": {
+        "approvalId": "uuid",
+        "revision": "decimal",
+        "digest": "hash"
+      },
+      "result": "{readId,size,mime,sha256,imageDigest,expiresAt}; see media.preview"
+    },
+    "attachments.begin": {
+      "params": {
+        "sessionId": "uuid",
+        "size": "1..10485760",
+        "mime": "image/png|image/jpeg|image/webp",
+        "sha256": "hash"
+      },
+      "result": "upload DTO {attachmentId,uploadId,size,offset,mime,sha256,status,expiresAt}; see media.upload"
+    },
+    "attachments.status": {
+      "params": {
+        "attachmentId": "uuid"
+      },
+      "result": "upload DTO"
+    },
+    "attachments.commit": {
+      "params": {
+        "attachmentId": "uuid"
+      },
+      "result": "upload DTO with status ready"
+    },
+    "attachments.abort": {
+      "params": {
+        "attachmentId": "uuid"
+      },
+      "result": "true; a submitted image stays with its session (ATTACHMENT_INVALID)"
+    },
+    "attachments.read": {
+      "params": {
+        "readId": "uuid",
+        "offset": "integer",
+        "length": "integer"
+      },
+      "result": "{bytes} after a binary read frame; see media.preview"
+    },
+    "commands.challenge": {
+      "params": {
+        "method": "string",
+        "paramsDigest": "hash",
+        "commandId": "uuid"
+      },
+      "result": "{challengeId,nonce,expiresAt} for the signed action transcript"
+    },
+    "commands.status": {
+      "params": {
+        "commandId": "uuid"
+      },
+      "result": {
+        "commandId": "uuid",
+        "status": "accepted|completed|failed|unknown",
+        "result": {},
+        "error": {}
+      }
+    },
+    "activity.list": {
+      "params": {
+        "sessionId": "uuid",
+        "limit": 100
+      },
+      "result": [],
+      "note": "Legacy: the newest page only, as an array. Use activity.page when feature activity.page is negotiated."
+    },
+    "activity.page": {
+      "params": {
+        "sessionId": "uuid",
+        "before": "optional message id from a previous page",
+        "limit": 100
+      },
+      "result": {
+        "items": "tool, reasoning and status records, oldest first",
+        "before": "message id to continue with, or null"
+      }
+    },
+    "permissions.get": {
+      "params": {},
+      "result": "permissions"
+    },
+    "permissions.pause": {
+      "params": {},
+      "result": true
+    },
+    "permissions.reduce": {
+      "params": {
+        "expectedScopeVersion": "1",
+        "caps": [],
+        "categories": [],
+        "scriptIds": [],
+        "projectIds": [],
+        "ollamaHosts": [],
+        "expiresAt": 1
+      },
+      "result": {
+        "scopeVersion": "2",
+        "reconnectRequired": true,
+        "caps": [],
+        "categories": [],
+        "scriptIds": [],
+        "projectIds": [],
+        "ollamaHosts": [],
+        "expiresAt": 1
+      }
+    },
+    "devices.self": {
+      "params": {},
+      "result": {
+        "id": "uuid",
+        "name": "Phone",
+        "expiresAt": 0,
+        "scopeVersion": "1",
+        "caps": [],
+        "categories": [],
+        "scriptIds": [],
+        "projects": [],
+        "ollamaHosts": []
+      }
+    },
+    "devices.selfRevoke": {
+      "params": {},
+      "result": true
+    },
+    "wake.status": {
+      "params": {},
+      "result": {
+        "state": "off|waiting|on|failing",
+        "host": "push server, when one is registered",
+        "problem": "why the last hint was not delivered",
+        "senderKey": "base64url P-256 public key, for push services that ask for one"
+      }
+    },
+    "wake.register": {
+      "params": {
+        "endpoint": "https URL",
+        "key": "base64url uncompressed P-256 public key",
+        "auth": "base64url 16 bytes"
+      },
+      "result": {
+        "state": "off|waiting|on|failing",
+        "host": "push server",
+        "senderKey": "base64url"
+      }
+    },
+    "wake.clear": {
+      "params": {},
+      "result": {
+        "state": "off",
+        "senderKey": "base64url"
+      }
+    },
+    "desktop.status": {
+      "params": {
+        "projectId": "uuid"
+      },
+      "result": {
+        "audio": {},
+        "media": {},
+        "timers": [],
+        "scripts": [],
+        "actions": []
+      }
+    },
+    "desktop.apps": {
+      "params": {
+        "projectId": "uuid"
+      },
+      "result": []
+    },
+    "desktop.windows": {
+      "params": {
+        "projectId": "uuid"
+      },
+      "result": []
+    },
+    "desktop.execute": {
+      "params": {
+        "projectId": "uuid",
+        "action": "allowlisted desktop action",
+        "args": {},
+        "definitionDigest": "required for script.run"
+      },
+      "result": {}
+    },
+    "timers.cancel": {
+      "params": {
+        "projectId": "uuid",
+        "timerId": "uuid"
+      },
+      "result": true
+    },
+    "captures.start": {
+      "params": {
+        "projectId": "uuid",
+        "edit": "default false (true opens Satty on the desktop)"
+      },
+      "result": "capture DTO {captureId,projectId,edit,state:'capturing'|'editing'|'ready'|'attached'|'cancelled'|'failed'|'expired',message,startedAt,updatedAt,expiresAt, imageDigest/size/width/height when ready}; capture.updated events follow"
+    },
+    "captures.status": {
+      "params": {
+        "captureId": "uuid"
+      },
+      "result": "capture DTO"
+    },
+    "captures.preview": {
+      "params": {
+        "captureId": "uuid"
+      },
+      "result": "{readId,size,mime:'image/jpeg',sha256,imageDigest,width,height,expiresAt}"
+    },
+    "captures.discard": {
+      "params": {
+        "captureId": "uuid"
+      },
+      "result": "true"
+    },
+    "captures.attach": {
+      "params": {
+        "captureId": "uuid",
+        "sessionId": "uuid",
+        "imageDigest": "hash of the reviewed original"
+      },
+      "result": "ready upload DTO for the conversation; only the reviewed image (REVISION_CONFLICT otherwise)"
+    },
+    "settings.get": {
+      "params": {},
+      "result": {
+        "personality": "text",
+        "revision": "0",
+        "webSearch": {
+          "enabled": false,
+          "provider": "auto"
+        },
+        "defaultModel": "",
+        "time": {
+          "enabled": true,
+          "conversationTiming": true,
+          "zoneMode": "automatic | fixed",
+          "fixedZone": "IANA zone or null",
+          "clockFormat": "system | 12h | 24h (how times are shown)"
+        }
+      }
+    },
+    "settings.patch": {
+      "params": {
+        "expectedRevision": "0",
+        "personality": "optional text",
+        "defaultModel": "optional",
+        "searchProvider": "optional"
+      },
+      "result": "settings"
+    },
+    "memory.list": {
+      "params": {
+        "sessionId": "uuid",
+        "kind": "saved|conversation|assertions|episodes|entities",
+        "offset": 0,
+        "filter": ""
+      },
+      "result": {}
+    },
+    "memory.retrieve": {
+      "params": {
+        "sessionId": "uuid",
+        "query": "text"
+      },
+      "result": {}
+    },
+    "memory.save": {
+      "params": {
+        "sessionId": "uuid",
+        "text": "max2000",
+        "id": "optional",
+        "expectedRevision": "optional"
+      },
+      "result": {}
+    },
+    "memory.inspect": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid"
+      },
+      "result": "bounded scoped canonical record"
+    },
+    "memory.forgetPreview": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "optional uuid"
+      },
+      "result": {
+        "count": 0,
+        "selection": "64 lowercase hex",
+        "revision": "safe integer as decimal string",
+        "sourcePolicy": "description"
+      }
+    },
+    "memory.forget": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid",
+        "selection": "64 hex",
+        "expectedRevision": "safe integer string"
+      },
+      "result": "erasure receipt"
+    },
+    "memory.clear": {
+      "params": {
+        "sessionId": "uuid",
+        "confirmProjectId": "uuid",
+        "selection": "64 hex",
+        "expectedRevision": "safe integer string"
+      },
+      "result": "erasure receipt"
+    },
+    "memory.erasureStatus": {
+      "params": {
+        "sessionId": "uuid",
+        "jobId": "uuid"
+      },
+      "result": {
+        "id": "uuid",
+        "state": "canonical job state",
+        "purgeComplete": false
+      }
+    },
+    "memory.timeline": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid"
+      },
+      "result": "the assertion's bounded history and evidence (LIMIT_EXCEEDED past 256 KiB)"
+    },
+    "memory.correct": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid",
+        "expectedRevision": "decimal",
+        "statement": "the person's words, kept as evidence",
+        "change": "{objectName?,value?,polarity?,validMode?,validFromUs?,validToUs?}"
+      },
+      "result": "the committed correction"
+    },
+    "memory.resolveConflict": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid",
+        "expectedRevision": "decimal",
+        "statement": "string"
+      },
+      "result": "the committed resolution"
+    },
+    "memory.identity": {
+      "params": {
+        "sessionId": "uuid",
+        "leftId": "uuid",
+        "rightId": "uuid",
+        "decision": "'same'|'not_same'|'possible'",
+        "statement": "string"
+      },
+      "result": "the recorded decision"
+    },
+    "memory.identities": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "result": "{decisions: [{id, left: {id, name}, right: {id, name}, type, decision, revision, reverted, effective, witness}]}, newest first"
+    },
+    "memory.identityUndo": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid",
+        "expectedRevision": "decimal"
+      },
+      "result": "{id, undone: true}; REVISION_CONFLICT when the decision changed"
+    },
+    "memory.freezeEpisode": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid"
+      },
+      "result": "the frozen episode"
+    },
+    "client.features": {
+      "params": {
+        "features": [
+          "string"
+        ]
+      },
+      "kind": "read",
+      "feature": "owner.policy.v1",
+      "role": "any",
+      "result": "{role: observer|limited|owner, storedRole, operations, features, access}; the connection acts as an owner only after declaring owner.policy.v1"
+    },
+    "devices.setSelfRole": {
+      "params": {
+        "role": "limited|observer",
+        "expectedScopeVersion": "revision"
+      },
+      "kind": "mutation",
+      "feature": "owner.policy.v1",
+      "role": "any",
+      "result": "{role, scopeVersion}; the phone reconnects"
+    },
+    "owner.access": {
+      "params": {},
+      "kind": "read",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "permissions DTO with role, access (EffectiveAccess), workingProfile and this device"
+    },
+    "owner.profile.set": {
+      "params": {
+        "profile": "desktop|review|automatic",
+        "expectedProfileRevision": "revision"
+      },
+      "kind": "signed",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "{workingProfile, profileRevision, access}"
+    },
+    "owner.devices.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "[device: id, name, surface?: browser, role, self, lifetime, expiresAt, lastSeen, actionAuthentication, workingProfile, projects]"
+    },
+    "owner.devices.revoke": {
+      "params": {
+        "deviceId": "uuid"
+      },
+      "kind": "signed",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.devices.setRole": {
+      "params": {
+        "deviceId": "uuid",
+        "role": "limited|observer",
+        "expectedScopeVersion": "revision"
+      },
+      "kind": "signed",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.permissions.get": {
+      "params": {
+        "sessionId": "optional uuid"
+      },
+      "kind": "read",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.permissions.revokeGrant": {
+      "params": {
+        "category": "string",
+        "cwd": "string"
+      },
+      "kind": "mutation",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.power.start": {
+      "params": {
+        "sessionIds": [
+          "uuid"
+        ],
+        "minutes": "number",
+        "cli": "boolean",
+        "computer": "boolean"
+      },
+      "kind": "signed",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.power.end": {
+      "params": {
+        "id": "string"
+      },
+      "kind": "mutation",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.sessions.capabilities": {
+      "params": {
+        "sessionId": "uuid",
+        "capabilities": {
+          "files": "optional boolean",
+          "images": "optional boolean",
+          "analysis": "optional boolean",
+          "host": "optional boolean"
+        },
+        "expectedConfigRevision": "revision"
+      },
+      "kind": "signed",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.sessions.delete": {
+      "params": {
+        "sessionId": "uuid",
+        "expectedRevision": "revision"
+      },
+      "kind": "signed",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.sessions.branch": {
+      "params": {
+        "sessionId": "uuid",
+        "text": "string",
+        "provider": "optional string",
+        "model": "optional string"
+      },
+      "kind": "signed",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.sessions.export": {
+      "params": {
+        "sessionId": "uuid",
+        "includeActivity": "optional boolean"
+      },
+      "kind": "read",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.sessions.setFolder": {
+      "params": {
+        "sessionId": "uuid",
+        "folderId": "string | null",
+        "expectedRevision": "revision"
+      },
+      "kind": "mutation",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.folders.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.folders.save": {
+      "params": {
+        "id": "optional string",
+        "name": "string",
+        "expectedRevision": "optional revision"
+      },
+      "kind": "mutation",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.folders.delete": {
+      "params": {
+        "id": "string",
+        "expectedRevision": "revision"
+      },
+      "kind": "mutation",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.roots": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.addRoot": {
+      "params": {
+        "sessionId": "uuid",
+        "path": "string",
+        "policy": {
+          "optional": {
+            "write": "optional boolean",
+            "organize": "optional boolean",
+            "hidden": "optional boolean",
+            "execute": "optional boolean",
+            "destinations": {
+              "optional": {
+                "remote": "optional boolean",
+                "cloud": "optional boolean"
+              }
+            }
+          }
+        },
+        "primary": "optional boolean"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.conversationRoot": {
+      "params": {
+        "sessionId": "uuid",
+        "policy": {
+          "optional": {
+            "write": "optional boolean",
+            "organize": "optional boolean",
+            "hidden": "optional boolean",
+            "execute": "optional boolean",
+            "destinations": {
+              "optional": {
+                "remote": "optional boolean",
+                "cloud": "optional boolean"
+              }
+            }
+          }
+        }
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.updateRoot": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string",
+        "policy": {
+          "write": "optional boolean",
+          "organize": "optional boolean",
+          "hidden": "optional boolean",
+          "execute": "optional boolean",
+          "destinations": {
+            "optional": {
+              "remote": "optional boolean",
+              "cloud": "optional boolean"
+            }
+          }
+        },
+        "expectedRevision": "string",
+        "primary": "optional boolean"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.removeRoot": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.grantEdits": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string",
+        "minutes": "number",
+        "maxOperations": "optional number",
+        "maxBytes": "optional number",
+        "paths": {
+          "optional": [
+            "string"
+          ]
+        }
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.revokeGrant": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "string"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.browse": {
+      "params": {
+        "path": "optional string",
+        "hidden": "optional boolean"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "{path, parent, home, items: [{name, path, kind, size}], truncated}"
+    },
+    "workbench.files.list": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string",
+        "path": "string",
+        "cursor": "optional string",
+        "limit": "optional number",
+        "hidden": "optional boolean"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.files.stat": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string",
+        "path": "string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.files.read": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string",
+        "path": "string",
+        "startLine": "optional number",
+        "lineCount": "optional number"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.files.text": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string",
+        "path": "string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "{path, version, text, newline, endsWithNewline, size}"
+    },
+    "workbench.files.find": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string",
+        "path": "string",
+        "pattern": "string",
+        "cursor": "optional string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.files.search": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string",
+        "path": "string",
+        "query": "string",
+        "mode": "optional literal|regex",
+        "caseSensitive": "optional boolean",
+        "cursor": "optional string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.changes.list": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.changes.review": {
+      "params": {
+        "sessionId": "uuid",
+        "changeSetId": "string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.changes.propose": {
+      "params": {
+        "sessionId": "uuid",
+        "operations": [
+          "object (validated by the desktop service)"
+        ],
+        "reason": "optional string",
+        "apply": "optional boolean"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "change review, or {review, applied} with apply"
+    },
+    "workbench.changes.apply": {
+      "params": {
+        "sessionId": "uuid",
+        "changeSetId": "string",
+        "digest": "string",
+        "operations": {
+          "optional": [
+            "number"
+          ]
+        }
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.changes.decline": {
+      "params": {
+        "sessionId": "uuid",
+        "changeSetId": "string"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.changes.undo": {
+      "params": {
+        "sessionId": "uuid",
+        "changeSetId": "string"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.changes.purge": {
+      "params": {
+        "sessionId": "uuid",
+        "trashId": "uuid",
+        "confirmed": "true"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "true; the item is removed from PAL's trash and cannot be restored"
+    },
+    "workbench.changes.trash": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.artifacts.list": {
+      "params": {
+        "sessionId": "uuid",
+        "kind": "optional string",
+        "source": "optional string",
+        "query": "optional string",
+        "project": "optional boolean",
+        "before": "optional string",
+        "limit": "optional number"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.artifacts.get": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.artifacts.thumbnail": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string",
+        "size": "optional number"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.artifacts.update": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "name": "optional string",
+        "pinned": "optional boolean",
+        "tags": {
+          "optional": [
+            "string"
+          ]
+        },
+        "shared": "optional boolean"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.artifacts.remove": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "scope": "optional artifact|version"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.artifacts.extract": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string",
+        "options": "optional object (validated by the desktop service)"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.artifacts.useInDraft": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.artifacts.export": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "string",
+        "rootId": "string",
+        "path": "string"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.artifacts.bundle": {
+      "params": {
+        "sessionId": "uuid",
+        "name": "optional string",
+        "items": [
+          {
+            "artifactId": "string",
+            "versionId": "string"
+          }
+        ]
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.operations.list": {
+      "params": {
+        "sessionId": "uuid",
+        "active": "optional boolean",
+        "limit": "optional number",
+        "before": "optional string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.operations.get": {
+      "params": {
+        "sessionId": "uuid",
+        "operationId": "string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.operations.cancel": {
+      "params": {
+        "sessionId": "uuid",
+        "operationId": "string"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.operations.retry": {
+      "params": {
+        "sessionId": "uuid",
+        "operationId": "string",
+        "confirmed": "optional boolean"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.codelab.status": {
+      "params": {
+        "sessionId": "optional uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.codelab.sample": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "sample draft with pinned revenue data"
+    },
+    "workbench.codelab.grant": {
+      "params": {
+        "sessionId": "uuid",
+        "maxRuns": "optional integer",
+        "minutes": "optional integer"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "bounded conversation execution grant"
+    },
+    "workbench.codelab.revoke": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "whether the grant was removed"
+    },
+    "workbench.codelab.preflight": {
+      "params": {
+        "sessionId": "uuid",
+        "code": "string",
+        "language": "optional python|sql",
+        "inputs": {
+          "optional": [
+            {
+              "artifactId": "string",
+              "versionId": "optional string"
+            }
+          ]
+        },
+        "parameters": "optional object",
+        "steps": "optional list of named Python or SQL cells",
+        "parentId": "optional uuid",
+        "analysisId": "optional uuid",
+        "sharedPython": "optional boolean; Python cells share one clean interpreter"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "input columns, worksheets, sample records, package and replay warnings"
+    },
+    "workbench.codelab.assist": {
+      "params": {
+        "sessionId": "uuid",
+        "inputs": {
+          "optional": [
+            {
+              "artifactId": "string",
+              "versionId": "optional string"
+            }
+          ]
+        },
+        "parameters": "optional object",
+        "code": "string",
+        "language": "python|sql",
+        "mode": "plan|revise|explain",
+        "request": "string",
+        "operationId": "optional uuid",
+        "analysisId": "optional uuid",
+        "result": "optional versioned output, record and column"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "proposal with explanation, plan and unified diff"
+    },
+    "workbench.codelab.open": {
+      "params": {
+        "sessionId": "uuid",
+        "operationId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "editable run with original versioned inputs"
+    },
+    "workbench.codelab.library": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "project analyses visible to this phone"
+    },
+    "workbench.codelab.load": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "saved analysis draft with version and runtime warnings"
+    },
+    "workbench.codelab.export": {
+      "params": {
+        "sessionId": "uuid",
+        "operationId": "uuid",
+        "outputs": "optional list of output version IDs"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "analysis ZIP artifact reference"
+    },
+    "workbench.codelab.table": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "uuid",
+        "versionId": "uuid",
+        "query": "optional string",
+        "sort": "optional column",
+        "direction": "optional asc|desc",
+        "offset": "optional integer",
+        "limit": "optional integer"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "columns, numbered source records, match count, how many cells start like a formula (formulaCells) and parse warnings"
+    },
+    "workbench.codelab.exportRows": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "uuid",
+        "versionId": "uuid",
+        "query": "optional string",
+        "sort": "optional column",
+        "direction": "optional asc|desc",
+        "rows": "optional source record numbers",
+        "spreadsheetSafe": "optional boolean — a cell a spreadsheet would run as a formula gets a leading apostrophe; send it only when the table answered formulaCells"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "CSV artifact reference"
+    },
+    "workbench.codelab.remove": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "whether analysis was removed"
+    },
+    "workbench.codelab.save": {
+      "params": {
+        "sessionId": "uuid",
+        "operationId": "uuid",
+        "name": "string"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "saved analysis"
+    },
+    "workbench.codelab.run": {
+      "params": {
+        "sessionId": "uuid",
+        "code": "string",
+        "language": "optional python|sql",
+        "inputs": {
+          "optional": [
+            {
+              "artifactId": "string",
+              "versionId": "optional string"
+            }
+          ]
+        },
+        "parameters": "optional object",
+        "steps": "optional list of named Python or SQL cells",
+        "parentId": "optional uuid",
+        "analysisId": "optional uuid",
+        "purpose": "optional string",
+        "reuseSteps": "optional boolean",
+        "notify": "optional boolean",
+        "timeoutSeconds": "optional integer 1–600",
+        "sharedPython": "optional boolean; Python cells share one clean interpreter"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "validated operationId; operations.get reports progress and the final outcome"
+    },
+    "workbench.operations.history": {
+      "params": {
+        "sessionId": "uuid",
+        "project": "optional project ID",
+        "before": "optional opaque cursor",
+        "limit": "optional integer",
+        "query": "optional string",
+        "kind": "optional operation kind",
+        "state": "optional operation state",
+        "since": "optional epoch milliseconds",
+        "until": "optional epoch milliseconds"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "page of visible runs with cursors"
+    },
+    "workbench.operations.compare": {
+      "params": {
+        "sessionId": "uuid",
+        "left": "uuid",
+        "right": "uuid",
+        "key": "optional string",
+        "mode": "optional key|position"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "recorded field differences"
+    },
+    "workbench.commands.run": {
+      "params": {
+        "sessionId": "uuid",
+        "rootId": "string",
+        "argv": [
+          "string"
+        ],
+        "cwd": "optional string",
+        "network": "optional boolean",
+        "timeoutSeconds": "optional number"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.connections": {
+      "params": {},
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.capabilities": {
+      "params": {
+        "connectionId": "string",
+        "workflowId": "optional string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.preview": {
+      "params": {
+        "sessionId": "uuid",
+        "connectionId": "string",
+        "workflowId": "optional string",
+        "request": "object (validated by the desktop service)"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.generate": {
+      "params": {
+        "sessionId": "uuid",
+        "connectionId": "string",
+        "workflowId": "optional string",
+        "request": "object (validated by the desktop service)",
+        "acknowledgeBilling": "optional boolean"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.transform": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string",
+        "steps": [
+          "object (validated by the desktop service)"
+        ]
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.saveEdit": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string",
+        "layer": "optional string",
+        "layerTransferId": "optional uuid",
+        "recipe": "optional string"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.mask": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string",
+        "mask": "optional string",
+        "maskTransferId": "optional uuid"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.sketch": {
+      "params": {
+        "sessionId": "uuid",
+        "width": "number",
+        "height": "number",
+        "background": "optional string"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.contactSheet": {
+      "params": {
+        "sessionId": "uuid",
+        "items": [
+          {
+            "artifactId": "string",
+            "versionId": "string"
+          }
+        ]
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.inspect": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.codelab.session": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "{available, limits, session: null or {id, state: idle|running, started, cells, sinceClear, variables: [{name, type, detail}], inputs, runningOperationId, idleEnds, ends}, ended: null or {at, reason, cells}}"
+    },
+    "workbench.codelab.sessionStart": {
+      "params": {
+        "sessionId": "uuid",
+        "inputs": {
+          "optional": [
+            {
+              "artifactId": "uuid",
+              "versionId": "optional uuid"
+            }
+          ]
+        }
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the session's status"
+    },
+    "workbench.codelab.sessionRun": {
+      "params": {
+        "sessionId": "uuid",
+        "code": "string",
+        "inputs": {
+          "optional": [
+            {
+              "artifactId": "uuid",
+              "versionId": "optional uuid"
+            }
+          ]
+        },
+        "purpose": "optional string",
+        "timeoutSeconds": "optional integer 1–600"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the operation; operations.get reports progress and the final outcome"
+    },
+    "workbench.codelab.sessionInterrupt": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the session's status"
+    },
+    "workbench.codelab.sessionClear": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the session's status, without variables"
+    },
+    "workbench.codelab.sessionRestart": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the new session's status, with the same inputs"
+    },
+    "workbench.codelab.sessionStop": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the session's status; its state is gone"
+    },
+    "workbench.codelab.sessionNotebook": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "{steps, sharedPython, inputs, skipped}: the session's cells as a notebook that starts clean"
+    },
+    "workbench.references.pins": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "{supported, pins: [{id, scope: session|project, label, kind, added}]}"
+    },
+    "workbench.references.keep": {
+      "params": {
+        "sessionId": "uuid",
+        "ref": "object (a reference from workbench.references.search)",
+        "scope": "optional session|project"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the pins"
+    },
+    "workbench.references.unkeep": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the pins"
+    },
+    "workbench.images.ocr": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string",
+        "region": "optional object (validated by the desktop service)"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.images.analyze": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string",
+        "question": "optional string",
+        "region": "optional object (validated by the desktop service)"
+      },
+      "kind": "signed",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.references.search": {
+      "params": {
+        "sessionId": "uuid",
+        "query": "string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.references.preview": {
+      "params": {
+        "sessionId": "uuid",
+        "references": [
+          "object (validated by the desktop service)"
+        ],
+        "text": "optional string"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "workbench.shelf": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "transfers.download": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string",
+        "variant": "original|preview"
+      },
+      "kind": "read",
+      "feature": "artifacts.transfer.v1",
+      "role": "owner",
+      "result": "{transferId, variant, name, mime, size, sha256, artifactId, versionId, chunk, expiresAt}; read chunks with transfers.read"
+    },
+    "transfers.read": {
+      "params": {
+        "transferId": "uuid",
+        "offset": "number",
+        "length": "number"
+      },
+      "kind": "read",
+      "feature": "artifacts.transfer.v1",
+      "role": "owner",
+      "result": "binary frame (16-byte transfer UUID, 8-byte big-endian offset, bytes) then {bytes}"
+    },
+    "transfers.upload": {
+      "params": {
+        "sessionId": "uuid",
+        "name": "string",
+        "mime": "string",
+        "size": "number",
+        "sha256": "string",
+        "purpose": "artifact|layer|mask"
+      },
+      "kind": "signed",
+      "feature": "artifacts.transfer.v1",
+      "role": "owner",
+      "result": "{transferId, status, offset, size, sha256, purpose, chunk, expiresAt}; send binary chunks at the committed offset (transfer.progress events)"
+    },
+    "transfers.status": {
+      "params": {
+        "transferId": "uuid"
+      },
+      "kind": "read",
+      "feature": "artifacts.transfer.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "transfers.commit": {
+      "params": {
+        "transferId": "uuid",
+        "destinations": {
+          "optional": {
+            "remote": "boolean",
+            "cloud": "boolean"
+          }
+        }
+      },
+      "kind": "mutation",
+      "feature": "artifacts.transfer.v1",
+      "role": "owner",
+      "result": "{transferId, status: committed, artifact: {artifactId, versionId, name, sha256}}; repeating returns the same version"
+    },
+    "transfers.abort": {
+      "params": {
+        "transferId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "artifacts.transfer.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.settings.get": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{revision, settings (no secrets), families, credentials: {provider: {configured, source}}, customToolCredentials: [{id, name, credential: kind, credentialSet}] without values}"
+    },
+    "owner.settings.patch": {
+      "params": {
+        "expectedRevision": "revision",
+        "family": "companion|appearance|voice|models|search|memory|workbench|permissions|scripts|toolServers|customTools|telemetry|time",
+        "values": "object (validated by the desktop service)"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.connections.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.connections.save": {
+      "params": "object (validated by the desktop service)",
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.connections.remove": {
+      "params": {
+        "id": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.connections.check": {
+      "params": {
+        "connectionId": "optional string (a saved account)",
+        "provider": "optional string (its default account)",
+        "model": "optional string",
+        "tests": "optional [reply|streaming|tools|images|structured]",
+        "paid": "optional boolean, required true with tests"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{stages: [{id, label, state: ok|failed|unknown, detail}], models: [{id, name}], unlisted, checkedAt, found?}: without tests nothing is sent to a model"
+    },
+    "owner.connections.uses": {
+      "params": {
+        "id": "string"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{connection, uses: [{kind, label, detail?, sessionId?, movable, where?}], total, targets: [{id, name}], conversations}: everything that depends on a saved account"
+    },
+    "owner.connections.modelEndpoints": {
+      "params": {
+        "connectionId": "optional — the OpenRouter account to ask through",
+        "model": "string"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{endpoints: [{provider, slug, detail, available, parameters}]}: who serves one OpenRouter model; slug is what allowed and preferred upstream providers are named by. The request is free and names only the model"
+    },
+    "owner.connections.reassign": {
+      "params": {
+        "id": "string",
+        "to": "string",
+        "reviewed": "true"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{moved, problems: [text]}: what depends on an account moves to another account of the same provider"
+    },
+    "owner.connections.models": {
+      "params": {
+        "id": "string",
+        "operation": "optional chat|research|embed|speech.transcribe|speech.synthesize|realtime|image.generate|video.generate|music.generate|ocr"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.credentials.set": {
+      "params": {
+        "provider": "openai|anthropic|google|azure_openai|deepseek|mistral|xai|perplexity|openrouter|huggingface|litellm|forge|edenai|compatible|elevenlabs|voyage|jev|azure_speech|google_search|ollama_cloud|xai_management",
+        "connectionId": "optional string",
+        "key": "string | null"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "sensitive": [
+        "key"
+      ],
+      "result": "{provider, configured, source}; the key itself never comes back"
+    },
+    "owner.extensions.status": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.extensions.restart": {
+      "params": {
+        "id": "string"
+      },
+      "kind": "mutation",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.extensions.secret": {
+      "params": {
+        "id": "string",
+        "name": "string",
+        "value": "string | null"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "sensitive": [
+        "value"
+      ],
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.extensions.resources": {
+      "params": {
+        "id": "string",
+        "cursor": "optional string"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.extensions.prompts": {
+      "params": {
+        "id": "string"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.extensions.oauthStart": {
+      "params": {
+        "id": "string",
+        "clientId": "optional string",
+        "clientSecret": "optional string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "sensitive": [
+        "clientSecret"
+      ],
+      "result": "{flowId, server, authorizationUrl, redirectUrl: dev.otectus.cere.mobile:/oauth-callback, expiresAt, registered}; open authorizationUrl in the browser; the redirect returns to the app"
+    },
+    "owner.extensions.oauthComplete": {
+      "params": {
+        "state": "string",
+        "code": "optional string",
+        "error": "optional string"
+      },
+      "kind": "mutation",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{serverId, server, signedIn, scope?}; only the phone that started the sign-in, once, within ten minutes"
+    },
+    "owner.extensions.oauthSignOut": {
+      "params": {
+        "id": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.extensions.importPreview": {
+      "params": {
+        "text": "string"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{token, servers: [{name, problem?, warnings, transport?, url?, command?, args?, cwd?, secrets: [{name, value: imported|missing}]}]}; values never returned"
+    },
+    "owner.extensions.importApply": {
+      "params": {
+        "token": "uuid",
+        "names": [
+          "string"
+        ]
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.extensions.writes": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "[{id, at, server, tool, state: dispatching|completed|failed|unknown|confirmed-done|confirmed-not-done, result?}]"
+    },
+    "owner.extensions.resolveWrite": {
+      "params": {
+        "id": "uuid",
+        "outcome": "done|not-done"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.addUrl": {
+      "params": {
+        "id": "string",
+        "url": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.addArtifact": {
+      "params": {
+        "id": "string",
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.setWatch": {
+      "params": {
+        "id": "string",
+        "watch": "boolean"
+      },
+      "kind": "mutation",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.tables.preview": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "optional string",
+        "versionId": "optional string",
+        "rootId": "optional string",
+        "path": "optional string"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{name, delimiter, rows, columns: [{name, type, missing, distinct, example?}], sample, problems}"
+    },
+    "owner.specialists.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{revision, concurrency, specialists: [{id, name, role, description, provider?, model?, builtin?}], roles}"
+    },
+    "owner.specialists.save": {
+      "params": {
+        "specialist": "object (validated by the desktop service)",
+        "expectedRevision": "optional revision"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.specialists.delete": {
+      "params": {
+        "id": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.specialists.setConcurrency": {
+      "params": {
+        "concurrency": "number"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.setups.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.setups.save": {
+      "params": {
+        "setup": "object (validated by the desktop service)",
+        "expectedRevision": "optional revision"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.setups.delete": {
+      "params": {
+        "id": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.setups.preview": {
+      "params": {
+        "setupId": "string",
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{token, setup, changes: [{kind, label, from?, to}], unresolved: [text], notes: [text]}"
+    },
+    "owner.setups.apply": {
+      "params": {
+        "token": "uuid"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{applied: [kind], session}"
+    },
+    "owner.setups.start": {
+      "params": {
+        "setupId": "string",
+        "expectedSetupRevision": "optional revision",
+        "cwd": "string",
+        "provider": "optional ollama|openai|anthropic|google|compatible|codex|claude|antigravity",
+        "model": "optional string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.workspace.history": {
+      "params": {
+        "project": "optional folder",
+        "before": "optional milliseconds",
+        "limit": "optional 1-200"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{items: [{id, project, kind: document|command|file|focus, item, source, started, at, count, seconds, failed}], before?, enabled, days, folders, records}; no title, command or text"
+    },
+    "owner.workspace.historyErase": {
+      "params": {
+        "project": "optional folder",
+        "all": "optional true"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{removed, enabled, days, folders, records}"
+    },
+    "owner.customTools.credential": {
+      "params": {
+        "id": "string",
+        "value": "string | null"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "sensitive": [
+        "value"
+      ],
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.recipes.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.recipes.prepare": {
+      "params": {
+        "sessionId": "uuid",
+        "recipeId": "string",
+        "version": "optional number",
+        "inputs": "optional object (validated by the desktop service)"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.recipes.createDraft": {
+      "params": {
+        "previewToken": "string",
+        "reviewed": "true"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{session}: the new conversation holding the reviewed draft; nothing is sent"
+    },
+    "owner.results.list": {
+      "params": {
+        "sessionId": "optional uuid",
+        "limit": "optional number"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.results.verify": {
+      "params": {
+        "sessionId": "uuid",
+        "scriptId": "string",
+        "expectedScript": "object (validated by the desktop service)",
+        "reviewed": "true",
+        "resultId": "the reviewed result's id from owner.results.list; a newer result is refused"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.list": {
+      "params": {
+        "sessionId": "optional uuid"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.create": {
+      "params": {
+        "name": "string",
+        "grounding": "optional strict|balanced|exploratory",
+        "allowCloud": "optional boolean"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.addSource": {
+      "params": {
+        "id": "string",
+        "expectedRevision": "revision",
+        "path": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.removeSource": {
+      "params": {
+        "id": "string",
+        "expectedRevision": "revision",
+        "path": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.bind": {
+      "params": {
+        "id": "string",
+        "target": "global|project|session",
+        "sessionId": "optional uuid",
+        "bound": "boolean"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.index": {
+      "params": {
+        "id": "string",
+        "rebuild": "optional boolean"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.sessions.tasks": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{current: the bound task's ID or '', tasks: [{id, text, state}]}: open tasks of the conversation's project"
+    },
+    "owner.sessions.workOn": {
+      "params": {
+        "sessionId": "uuid",
+        "taskId": "uuid or null"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the session"
+    },
+    "owner.collections.update": {
+      "params": {
+        "id": "string",
+        "expectedRevision": "revision",
+        "name": "optional string",
+        "grounding": "optional strict|balanced|exploratory",
+        "allowCloud": "optional boolean",
+        "code": "optional boolean",
+        "rerank": "optional boolean; needs allowCloud"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the collection"
+    },
+    "owner.collections.search": {
+      "params": {
+        "id": "string",
+        "query": "string"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{query, mode, reranked, candidates, duplicates, dropped, results: [{source, path, location, excerpt, why, also, conflict, stale, weak}]}; no model is asked"
+    },
+    "owner.collections.cancel": {
+      "params": {},
+      "kind": "mutation",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.collections.delete": {
+      "params": {
+        "id": "string",
+        "expectedRevision": "revision",
+        "confirmed": "true"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.projects.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{projects: [{cwd, name, revision, favorite, defaults, configured, sessions, unread, active}]}"
+    },
+    "owner.projects.save": {
+      "params": "object (validated by the desktop service)",
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.models.local": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{…local model list, pull: the running download or null, space: {state: ok|low|unknown, free?}}"
+    },
+    "owner.models.pull": {
+      "params": {
+        "model": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.models.delete": {
+      "params": {
+        "model": "string",
+        "confirmed": "true"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.models.cancelPull": {
+      "params": {},
+      "kind": "mutation",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.jobs.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{jobs: [{id, kind, label, started, progress?}]}: work running on the desktop now"
+    },
+    "owner.jobs.cancel": {
+      "params": {
+        "id": "string"
+      },
+      "kind": "mutation",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.usage.summary": {
+      "params": {
+        "days": "optional number",
+        "sessionId": "optional uuid"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "{currency, policy, total, byDay, byProvider, bySession, records}"
+    },
+    "owner.usage.setPolicy": {
+      "params": {
+        "expectedRevision": "revision",
+        "currency": "optional string",
+        "monthlyLimit": "optional number | null",
+        "warnAt": "optional number | null",
+        "prices": "optional object (validated by the desktop service)"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.skills.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.skills.review": {
+      "params": {
+        "versionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.skills.importRepository": {
+      "params": {
+        "url": "string",
+        "ref": "optional string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.skills.importPath": {
+      "params": {
+        "path": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.skills.importArtifact": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "string",
+        "versionId": "optional string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.skills.enable": {
+      "params": {
+        "versionId": "uuid",
+        "invocation": "optional explicit|automatic",
+        "scope": "optional personal|project",
+        "project": "optional string",
+        "expectedRevision": "revision"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.skills.disable": {
+      "params": {
+        "versionId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.skills.remove": {
+      "params": {
+        "skillId": "string"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.providerInference.run": {
+      "params": {
+        "sessionId": "uuid",
+        "expectedSessionRevision": "string",
+        "expectedProjectRevision": "string",
+        "connectionId": "string",
+        "connectionRevision": "integer",
+        "task": "feature-extraction|sentence-similarity|text-classification|token-classification|zero-shot-classification|question-answering|fill-mask|summarization|translation|text-generation|table-question-answering|image-classification|object-detection|image-segmentation|audio-classification|automatic-speech-recognition|text-to-image|image-to-image|text-to-video|text-to-speech",
+        "model": "string",
+        "inputs": "undefined",
+        "parameters": "optional object",
+        "pooling": "optional none|mean|cls",
+        "normalize": "optional boolean",
+        "outputName": "optional string"
+      },
+      "kind": "signed mutation",
+      "feature": "provider.inference.v1",
+      "role": "owner",
+      "result": "The reviewed Workbench operation with durable status and artifact references."
+    },
+    "owner.providerInference.mistralOcr": {
+      "params": {
+        "sessionId": "uuid",
+        "expectedSessionRevision": "string",
+        "expectedProjectRevision": "string",
+        "connectionId": "string",
+        "connectionRevision": "integer",
+        "source": "object",
+        "model": "optional string",
+        "pages": "optional undefined",
+        "tableFormat": "optional markdown|html",
+        "includeImages": "optional boolean",
+        "includeBlocks": "optional boolean",
+        "extractHeader": "optional boolean",
+        "extractFooter": "optional boolean",
+        "confidence": "optional word|page|block",
+        "outputName": "optional string"
+      },
+      "kind": "signed mutation",
+      "feature": "provider.inference.v1",
+      "role": "owner",
+      "result": "The reviewed Workbench operation with durable status and artifact references."
+    },
+    "owner.providerBridge.status": {
+      "params": {
+        "connectionId": "string"
+      },
+      "kind": "read",
+      "feature": "provider.bridge.v1",
+      "role": "owner",
+      "result": "{available,running,version?,error?}; credentials are never returned"
+    },
+    "owner.providerBridge.stop": {
+      "params": {
+        "connectionId": "string"
+      },
+      "kind": "mutation",
+      "feature": "provider.bridge.v1",
+      "role": "owner",
+      "result": "{stopped:true}"
+    },
+    "owner.providerBridge.chat": {
+      "params": {
+        "sessionId": "uuid",
+        "expectedSessionRevision": "string",
+        "expectedProjectRevision": "string",
+        "connectionId": "string",
+        "connectionRevision": "integer",
+        "model": "string",
+        "messages": "1–512 role/content messages",
+        "temperature": "optional number",
+        "maxOutputTokens": "optional integer",
+        "responseFormat": "optional text|json"
+      },
+      "kind": "signed mutation",
+      "feature": "provider.bridge.v1",
+      "role": "owner",
+      "result": "Bounded LiteLLM chat result from the account-isolated local worker"
+    },
+    "owner.providerBridge.embeddings": {
+      "params": {
+        "sessionId": "uuid",
+        "expectedSessionRevision": "string",
+        "expectedProjectRevision": "string",
+        "connectionId": "string",
+        "connectionRevision": "integer",
+        "model": "string",
+        "input": "1–256 strings",
+        "dimensions": "optional integer"
+      },
+      "kind": "signed mutation",
+      "feature": "provider.bridge.v1",
+      "role": "owner",
+      "result": "{model,vectors,dimension} from the account-isolated local worker"
+    },
+    "owner.originalFiles.upload": {
+      "params": {
+        "sessionId": "uuid",
+        "artifactId": "uuid",
+        "versionId": "uuid",
+        "acknowledgeUpload": "true",
+        "expectedSessionRevision": "optional revision",
+        "expectedConnectionRevision": "optional nonnegative integer"
+      },
+      "kind": "signed mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "Provider file handle bound to conversation, account and artifact version"
+    },
+    "owner.originalFiles.remove": {
+      "params": {
+        "sessionId": "uuid",
+        "id": "uuid"
+      },
+      "kind": "signed mutation",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "Provider file handle with state deleted"
+    },
+    "owner.originalFiles.list": {
+      "params": {
+        "sessionId": "uuid"
+      },
+      "kind": "read",
+      "feature": "workbench.remote.v1",
+      "role": "owner",
+      "result": "Up to 100 provider file handles for this conversation"
+    },
+    "view.start": {
+      "params": {
+        "output": "optional string"
+      },
+      "kind": "signed",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "{viewId, output, outputs: [{name, width, height, focused}], input: {pointer, text, reason?}}; the desktop shows a notice"
+    },
+    "view.frame": {
+      "params": {
+        "viewId": "uuid",
+        "maxWidth": "optional number"
+      },
+      "kind": "read",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "{viewId, revision, output, width, height, data: JPEG data URL}"
+    },
+    "view.input": {
+      "params": {
+        "viewId": "uuid",
+        "kind": "click|move|type|key",
+        "x": "optional number",
+        "y": "optional number",
+        "text": "optional string",
+        "key": "optional string",
+        "frameRevision": "optional number"
+      },
+      "kind": "stream",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "{sent, x?, y?}; REVISION_CONFLICT when the screen changed since frameRevision"
+    },
+    "view.stop": {
+      "params": {
+        "viewId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "owner.policy.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.health": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.backup.status": {
+      "params": {},
+      "kind": "read",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "owner.backup.create": {
+      "params": {
+        "includeMemory": "optional boolean"
+      },
+      "kind": "signed",
+      "feature": "settings.owner.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.profiles": {
+      "params": {},
+      "kind": "read",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.create": {
+      "params": {
+        "shell": "bash|fish|zsh|sh|default",
+        "cwd": "optional string",
+        "sessionId": "optional uuid",
+        "title": "optional string",
+        "rows": "number",
+        "cols": "number"
+      },
+      "kind": "signed",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "{terminal, lease: {leaseId, epoch, controllerRevision, lastSequence}, screen}"
+    },
+    "terminal.list": {
+      "params": {},
+      "kind": "read",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.get": {
+      "params": {
+        "terminalId": "uuid"
+      },
+      "kind": "read",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.attach": {
+      "params": {
+        "terminalId": "uuid"
+      },
+      "kind": "read",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "{terminal, screen: {rows, cols, lines: [[col, text, fg, bg, attrs]], cursor: [row, col, visible], alt, revision}}"
+    },
+    "terminal.acquireControl": {
+      "params": {
+        "terminalId": "uuid",
+        "expectedControllerRevision": "revision",
+        "rows": "optional number",
+        "cols": "optional number"
+      },
+      "kind": "signed",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.input": {
+      "params": {
+        "terminalId": "uuid",
+        "leaseId": "uuid",
+        "epoch": "number",
+        "sequence": "number",
+        "events": [
+          "{\"text\":\"string\"} | {\"paste\":\"string\"} | {\"key\":\"enter|tab|backspace|escape|up|down|left|right|insert|delete|home|end|pageup|pagedown|f1|f2|f3|f4|f5|f6|f7|f8|f9|f10|f11|f12\",\"mods\":\"optional number\"} | {\"char\":\"number\",\"mods\":\"optional number\"}"
+        ]
+      },
+      "kind": "stream",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "{accepted, duplicate, lastSequence, epoch}: a sequence already accepted is a duplicate and is not written again"
+    },
+    "terminal.inputStatus": {
+      "params": {
+        "terminalId": "uuid",
+        "leaseId": "uuid",
+        "epoch": "number"
+      },
+      "kind": "read",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "{current, lastSequence, epoch, controllerRevision, state}"
+    },
+    "terminal.resize": {
+      "params": {
+        "terminalId": "uuid",
+        "leaseId": "uuid",
+        "rows": "number",
+        "cols": "number"
+      },
+      "kind": "stream",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.interrupt": {
+      "params": {
+        "terminalId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.detach": {
+      "params": {
+        "terminalId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.release": {
+      "params": {
+        "terminalId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.forget": {
+      "params": {
+        "terminalId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "the desktop service result (broker/remote/owner.ts)"
+    },
+    "terminal.close": {
+      "params": {
+        "terminalId": "uuid"
+      },
+      "kind": "mutation",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "terminal DTO with state exited|unknown and stopReport {signalled, killed, remaining}"
+    },
+    "terminal.history": {
+      "params": {
+        "terminalId": "uuid",
+        "before": "optional number",
+        "limit": "number"
+      },
+      "kind": "read",
+      "feature": "terminal.v1",
+      "role": "owner",
+      "result": "{first, start, end, dropped, lines}"
+    },
+    "mc.status": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.v1",
+      "params": {},
+      "result": {
+        "enabled": "boolean",
+        "workerRunning": "boolean",
+        "linkCount": "int",
+        "cachedJars": "int",
+        "indexBytes": "int",
+        "indexPath": "string (owner only)"
+      }
+    },
+    "mc.detect": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.v1",
+      "params": {
+        "sessionId": "uuid (optional)",
+        "projectId": "uuid (optional)",
+        "path": "absPath (optional; owner or granted project)"
+      },
+      "result": "TargetIdentity v1"
+    },
+    "mc.links.list": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.v1",
+      "params": {
+        "sessionId": "uuid (optional)",
+        "projectId": "uuid (optional)",
+        "sourceCwd": "absPath (optional)"
+      },
+      "result": "LinkGrant[]"
+    },
+    "mc.parity": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.v1",
+      "params": {
+        "sessionId": "uuid (optional)",
+        "projectId": "uuid (optional)",
+        "modRoot": "absPath (optional)",
+        "linkId": "ref (optional)",
+        "packRoot": "absPath (optional)",
+        "modId": "string (optional)",
+        "testedSha256": "64-hex (optional)"
+      },
+      "result": "ParityReport v1"
+    },
+    "mc.resolveResource": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.v1",
+      "params": {
+        "sessionId": "uuid (optional)",
+        "projectId": "uuid (optional)",
+        "targetRoot": "absPath (optional)",
+        "linkId": "ref (optional)",
+        "resourceId": "string",
+        "domain": "assets|data (optional)",
+        "modRoot": "absPath (optional)"
+      },
+      "result": "ResourceResolution v1"
+    },
+    "owner.mc.links.add": {
+      "role": "owner",
+      "feature": "minecraft.v1",
+      "params": {
+        "sourceCwd": "absPath",
+        "targetPath": "absPath",
+        "policy": "{remote:boolean,cloud:boolean} (optional)",
+        "label": "string (optional)",
+        "sessionId": "uuid (optional)"
+      },
+      "result": "LinkGrant"
+    },
+    "owner.mc.links.setPolicy": {
+      "role": "owner",
+      "feature": "minecraft.v1",
+      "params": {
+        "id": "ref",
+        "policy": "{remote:boolean,cloud:boolean}"
+      },
+      "result": "LinkGrant"
+    },
+    "owner.mc.links.remove": {
+      "role": "owner",
+      "feature": "minecraft.v1",
+      "params": {
+        "id": "ref"
+      },
+      "result": {
+        "removed": "boolean"
+      }
+    },
+    "owner.mc.invalidate": {
+      "role": "owner",
+      "feature": "minecraft.v1",
+      "params": {
+        "targetPath": "absPath (optional)"
+      },
+      "result": {
+        "invalidated": "boolean"
+      }
+    },
+    "owner.mc.profile.get": {
+      "role": "owner",
+      "feature": "minecraft.v1",
+      "params": {},
+      "result": {
+        "profile": "MinecraftProfile|null",
+        "path": "string",
+        "warning": "string (optional)"
+      }
+    },
+    "owner.mc.profile.save": {
+      "role": "owner",
+      "feature": "minecraft.v1",
+      "params": {
+        "profile": "MinecraftProfile v1"
+      },
+      "result": {
+        "profile": "MinecraftProfile",
+        "path": "string"
+      }
+    }
+  },
+  "dto": {
+    "session": {
+      "id": "uuid",
+      "provider": "ollama",
+      "title": "title",
+      "projectId": "uuid",
+      "project": "approved path",
+      "mode": "managed",
+      "status": "idle",
+      "model": "model",
+      "effort": "",
+      "draft": "",
+      "draftRevision": "0",
+      "configRevision": "0",
+      "revision": "1",
+      "turnId": "optional uuid",
+      "remoteRestricted": true,
+      "canSend": true,
+      "canQueue": true,
+      "queuedCount": 0,
+      "pendingUpdates": "0 — results of delegated sessions that wait for this conversation",
+      "canConfigure": true,
+      "pinned": false,
+      "archived": false,
+      "unread": false,
+      "readAt": 0,
+      "folderId": "optional uuid or null",
+      "folderName": "optional scoped folder name or null",
+      "draftAttachmentCount": 0,
+      "draftAttachmentHint": "optional desktop draft attachment warning or null",
+      "updated": 0,
+      "draftIncluded": true,
+      "ollamaHost": "optional approved Ollama server",
+      "agents": [
+        {
+          "id": "opaque agent reference (feature agent.refs); never a native thread id",
+          "name": "name",
+          "task": "optional",
+          "status": "starting | running | waiting | completed | failed | interrupted | closed",
+          "detail": "optional",
+          "parentId": "optional opaque reference of the parent agent",
+          "updated": 0
+        }
+      ],
+      "draftAttachments": "open conversation only: [{id,name,kind:'image'|'text',mime,size,sha256}], never a path",
+      "tools": "stored choice (Ollama or hosted API)",
+      "toolsAvailable": "optional true|false|null (feature sessions.toolsState)",
+      "toolsUnavailableReason": "optional",
+      "routeRevision": "compatible only (feature sessions.routeRevision)",
+      "imagesAvailable": "compatible only: the route's declaration",
+      "connectionName": "compatible on a named connection only",
+      "workbenchFamilies": "[] — Files/Images/Analysis selected on the desktop (feature workbench.takeover)",
+      "workbenchTakeover": "'acknowledge' when sending from this phone pauses them, otherwise null",
+      "workbenchNote": "optional explanation",
+      "controller": "{kind: desktop|device, role, self}",
+      "capabilities": "owner connections: the Workbench families in use",
+      "effectivePolicy": "owner connections: restricted | desktop | unknown | null",
+      "timeZone": "this conversation's own zone, or null (feature time.context.v1)",
+      "task": "optional null or {id, text}: the project task this conversation works on (owner phones)",
+      "quotaWait": "null, or {id, provider, window: five_hour|seven_day|seven_day_opus|seven_day_sonnet|weekly|other|unknown, rejectedAt, resetAt, dueAt, estimated, state: waiting|resuming|checking, attempts} while the provider's usage limit pauses the task; times are UTC milliseconds that the phone shows in its own zone. sessions.stop cancels the automatic continuation; a sent message replaces it"
+    },
+    "message": {
+      "id": "opaque",
+      "sessionId": "uuid",
+      "turnId": "optional uuid",
+      "role": "assistant",
+      "kind": "conversation kinds: text, message, empty, question, answer, queued, queue-cancelled, or delegation (user role, written by PAL when a delegated session reports back to its parent); other kinds are activity",
+      "text": "whole accumulated text",
+      "time": 0,
+      "revision": "1",
+      "sources": "up to 20 {title, url} pairs; feature message.sources. Show only http(s) URLs as actions.",
+      "contentTruncated": "optional true; contentChars/contentBytes and textParts describe omitted text",
+      "bookmarked": "true when pinned (feature messages.bookmarks); absent otherwise",
+      "sessionTitle": "only in messages.bookmarks items",
+      "recordings": "optional up to 8 {artifactId, versionId, name}: transcripts this reply was about, so a time it cites can open one (workbench.recordings.open)"
+    },
+    "approval": {
+      "id": "uuid",
+      "sessionId": "uuid",
+      "parentSessionIds": [
+        "ancestor session uuid"
+      ],
+      "kind": "question",
+      "title": "Question",
+      "detail": "exact proposal",
+      "choices": [
+        "answer"
+      ],
+      "questions": [],
+      "fields": {},
+      "time": 0,
+      "revision": "1",
+      "digest": "SHA256 proposal",
+      "turnId": "uuid",
+      "canAnswer": true,
+      "agentId": "optional opaque reference of the session agent that raised this request (feature agent.refs)"
+    },
+    "permissions": {
+      "profile": "scoped",
+      "paused": false,
+      "categories": [],
+      "caps": [],
+      "revision": "0",
+      "restricted": true
+    },
+    "settings": {
+      "personality": "text",
+      "revision": "0",
+      "showMemoryCitations": "false: hide [evidence:...] markers when showing or copying (feature citations.display)",
+      "webSearch": {
+        "enabled": false,
+        "provider": "auto"
+      },
+      "defaultModel": "",
+      "ollamaHost": ""
+    }
+  },
+  "events": [
+    "message.upsert (data is message DTO)",
+    "snapshot.changed (reconcile scoped snapshot, including resolved approvals)",
+    "device.revoked",
+    "remote.disabled",
+    "attachment.progress (data is upload DTO; cursor is opaque like other events)",
+    "notice (data {kind:'complete'|'error'|'interrupted', sessionId, title} for in-scope sessions, {kind:'quota', sessionId, title, provider, dueAt, estimated} when a provider's usage limit pauses an in-scope task until dueAt (UTC milliseconds), or {kind:'timer', projectId, timerId, label} for timers set from this device's projects; text is generic and never carries provider error detail; a client ignores a kind it does not know)",
+    "capture.updated (data is the capture DTO of a capture this phone started)",
+    "terminal.screen (data: {id, base, rev, full, rows, cols, cursor, alt, lines|changed}; a base that is not the client's revision means attach again)",
+    "terminal.scroll (data: {id, count, dropped, last})",
+    "terminal.state (data: terminal DTO; every owner connection)",
+    "terminal.bell (data: {id})",
+    "terminal.removed (data: {id})",
+    "transfer.progress (data: {transferId, offset, size})"
+  ],
+  "notes": "All operations are capability negotiated. Absent operation must have no enabled control. Unsupported forms/unsafe active providers expose deny/Stop only. All mutation failures preserve drafts. Connection loss never queues a new action. On ambiguous mutation query commands.status with original ID. All snapshot arrays replace cached scope; removed resources must be purged. Reconnect always supports full scoped snapshot even without retained replay. No command retry with a new ID without review. TLS trust exactly paired SPKI and valid certificate/SAN. No network pairing endpoint. Session summaries set draftIncluded:false; fetch sessions.get before enabling Send. A positive draftAttachmentCount means the desktop draft must be reviewed there; mobile draft edits and sends do not discard those attachments. sync.open sessionIds is authoritative for cache removal; hydrate omitted summaries by ID with sessions.batch (feature sessions.batch), or with sessions.list and nextSessionOffset on an older desktop. Submitted Ollama image files can be removed after a completed turn because full image context is persisted. Native path inputs remain until session removal, local clear, or device revocation. Command outcomes are redacted across device scopeVersion changes. Memory invalidation clears retained result payloads. cacheEpoch changes clear phone transcript and transient memory views. Memory CAS revisions above 9007199254740991 are rejected.",
+  "media": {
+    "binaryFrame": "16-byte UUID, 8-byte unsigned big endian offset, up to 262144 payload bytes; single outstanding chunk per upload; wait attachment.progress before next chunk",
+    "upload": "attachments.begin signed; binary chunks; attachments.status after reconnect; attachments.commit signed; session-specific opaque IDs in signed sessions.send",
+    "preview": "approvals.preview returns readId,size,mime,sha256,imageDigest,expiresAt. attachments.read sends binary read frame then response {bytes:payloadLength}. Verify full preview sha256, show preview, add imageDigest to signed approvals.answer for image Allow. Handles expire or become invalid when approval resolves.",
+    "operations": {
+      "attachments.begin": {
+        "params": {
+          "sessionId": "uuid",
+          "size": "1..10485760",
+          "mime": "image/png|image/jpeg|image/webp",
+          "sha256": "base64url SHA256 bytes"
+        },
+        "result": {
+          "attachmentId": "uuid",
+          "uploadId": "uuid",
+          "size": 0,
+          "offset": 0,
+          "mime": "image/png",
+          "sha256": "hash",
+          "status": "uploading",
+          "expiresAt": 0
+        }
+      },
+      "attachments.status": {
+        "params": {
+          "attachmentId": "uuid"
+        },
+        "result": "same upload DTO"
+      },
+      "attachments.commit": {
+        "params": {
+          "attachmentId": "uuid"
+        },
+        "result": "same DTO with status ready and width/height"
+      },
+      "attachments.abort": {
+        "params": {
+          "attachmentId": "uuid"
+        },
+        "result": true
+      },
+      "approvals.preview": {
+        "params": {
+          "approvalId": "uuid",
+          "revision": "1",
+          "digest": "hash"
+        },
+        "result": {
+          "readId": "uuid",
+          "size": 0,
+          "mime": "image/jpeg",
+          "sha256": "hash",
+          "imageDigest": "hash",
+          "expiresAt": 0
+        }
+      },
+      "attachments.read": {
+        "params": {
+          "readId": "uuid",
+          "offset": 0,
+          "length": 262144
+        },
+        "result": {
+          "bytes": 0
+        }
+      }
+    }
+  },
+  "compatibility": {
+    "versioning": "Major changes are incompatible and close the hello with 4010 INCOMPATIBLE_CLIENT_NEWER or INCOMPATIBLE_CLIENT_OLDER, naming the side to update. Minor versions only add: an operation is used only when negotiated in operations, other new behaviour only when named in features.",
+    "forwardCompatibleFields": "Clients ignore unknown fields in responses and events, unknown event names, and unknown status/kind strings. Revisions are decimal strings of any length.",
+    "strictInput": "The desktop rejects unknown request fields, methods and enum values; a client sends a new parameter only when its feature is negotiated.",
+    "failClosedEnums": "actionAuthentication is security-relevant: an unknown value fails the welcome instead of being guessed.",
+    "signing": "Canonical JSON (RFC 8785), digests and signature transcripts are unchanged by minor versions.",
+    "fixtures": "conformance.json holds normalized frames recorded from a real gateway (tests/mobile-conformance.test.ts) and hand-written forward-compatible frames; Android ConformanceTest decodes all of them."
+  },
+  "features": {
+    "activity.page": "activity.page pages Activity with a continuation cursor",
+    "sessions.batch": "sessions.batch hydrates named sessions; missing ones are reported",
+    "search.ids": "sessions.list withIds names every match",
+    "message.sources": "messages carry bounded source titles and URLs",
+    "citations.display": "settings.showMemoryCitations says whether memory citations are shown and copied",
+    "agent.refs": "agents and approvals name agents by opaque references, never native thread IDs",
+    "captures": "captures.* and capture.updated: phone-started screen captures",
+    "drafts.desktopAttachments": "session draftAttachments, drafts.attachmentPreview, drafts.put desktopAttachmentIds and sessions.send desktopAttachments",
+    "messages.bookmarks": "pinned replies: message bookmarked, messages.bookmark, messages.bookmarks",
+    "workflows.status": "workflows.status and workflows.pauseSchedule",
+    "sessions.behavior": "sessions.behavior names a conversation's effective style and where it is set",
+    "desktop.workspace": "desktop.workspace serves the scoped workspace card",
+    "memory.health": "memory.health serves sanitized memory health",
+    "sessions.focusTerminal": "sessions.focusTerminal brings a linked conversation's terminal forward on the desktop",
+    "history.claude": "sessions.history accepts provider claude",
+    "sessions.toolsState": "session tools is the stored choice for Ollama and hosted API conversations, with toolsAvailable (true, false, or null when the model decides) and toolsUnavailableReason; sessions.configure keeps an omitted effort or tools",
+    "sessions.routeRevision": "compatible sessions name routeRevision, imagesAvailable and connectionName; sessions.send and sessions.configure accept expectedRouteRevision and refuse with REVISION_CONFLICT when the connection changed",
+    "models.listing": "providers.models listing:true answers {items, unlisted}; snapshot providers carry modelsUnlisted, and traits carry customModel and toolCalling",
+    "models.uses": "providers.models listing:true with another operation than chat answers the desktop's list for that use: the account's models, those PAL names itself, and problem when the list could not be loaded; operation inference names a Hugging Face task",
+    "workbench.takeover": "sessions name workbenchFamilies, workbenchTakeover ('acknowledge' or null) and workbenchNote; sessions.send takes workbenchAcknowledged; Workbench results arrive as role 'workbench' messages with desktopOnly {kind,label}",
+    "time.context.v1": "sessions.send clientContext, time.now, time.elapsed, sessions.timeZone, session timeZone and settings time; the desktop supplies every clock value",
+    "wake.v1": "optional push wake-ups: wake.status, wake.register and wake.clear. The desktop's owner allows the push server a phone names; a hint carries only a time and a random number, encrypted to that phone (RFC 8291)",
+    "owner.policy.v1": "device roles (observer, limited, owner), client.features negotiation, working profiles, owner device and power management, View desktop (view.*); an owner connection keeps Workbench families and the desktop launch policy",
+    "workbench.remote.v1": "workbench.* and canvas.*: folders, files, reviewed changes, artifacts, runs, Code Lab, commands, images and live previews of a conversation, through the desktop services",
+    "artifacts.transfer.v1": "transfers.*: verified, resumable artifact downloads (original or preview) and phone uploads that install one artifact version",
+    "settings.owner.v1": "owner.*: typed settings families, connections, keys (write-only), tool servers with OAuth sign-in, configuration import and the external-write ledger, routines (time and folder triggers), recipes, collections (folders, web snapshots, uploads, watching), local models, usage and budgets, skills, working setups, specialists, research runs, voice notes, translation, table previews, scratchpad and Daybook, health and backups",
+    "terminal.v1": "terminal.*: broker-owned PTY terminals on the desktop account; one controller lease, sequenced input without replay, snapshots and deltas with revisions",
+    "provider.inference.v1": "Account- and revision-bound Hugging Face non-chat inference and Mistral original-file OCR with cloud policy checks and durable artifact provenance.",
+    "provider.bridge.v1": "Account-isolated local LiteLLM worker lifecycle, chat and embeddings; credentials remain inside the desktop broker and private stdio channel.",
+    "minecraft.v1": "Offline Minecraft workspace intelligence (target identity, read-only LinkGrants, cryptographic SHA-256 build parity, effective resource/data layer resolver, and modding profile)."
+  }
+}

@@ -31,6 +31,8 @@ export class ApiExtractionAdapter implements ExtractionAdapter {
   }
   /** False once a provider refused the structured request and took the plain one: kept for this adapter's life. */
   private structured = true;
+  /** False once a Gemini route refused thinkingConfig with HTTP 400: kept for this adapter's life. */
+  private thinking = true;
   /**
    * Sends the request with the extraction schema. A provider that refuses it (HTTP 400) is asked again without one,
    * as PAL asked before desktop 0.1.6, and is not sent the schema again while the plain request works. When the plain
@@ -80,11 +82,29 @@ export class ApiExtractionAdapter implements ExtractionAdapter {
       if (choice?.finish_reason !== 'stop') throw new ExtractionFailure('INCOMPLETE', 'Memory extraction did not finish');
       return { text: typeof choice.message?.content === 'string' ? choice.message.content : '', model: result.model || model };
     }
-    const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 8192 };
-    const result = await this.withSchema(schema => apiJson('google', this.access, `models/${encodeURIComponent(model.replace(/^models\//, ''))}:generateContent`, {
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] }, contents: [{ role: 'user', parts: [{ text: content }] }],
-      generationConfig: schema ? { ...generationConfig, responseJsonSchema: EXTRACTION_OUTPUT_SCHEMA } : generationConfig,
-    }, guard));
+    const modelName = model.replace(/^models\//, '');
+    const useThinking = this.thinking && /^gemini-[34](?:[.-]|$)/iu.test(modelName);
+    const sendGoogle = (schema: boolean, withThinking: boolean) => {
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        maxOutputTokens: ApiExtractionAdapter.outputTokens,
+        ...(withThinking ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+        ...(schema ? { responseJsonSchema: EXTRACTION_OUTPUT_SCHEMA } : {}),
+      };
+      return apiJson('google', this.access, `models/${encodeURIComponent(modelName)}:generateContent`, {
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] }, contents: [{ role: 'user', parts: [{ text: content }] }],
+        generationConfig,
+      }, guard);
+    };
+    const result = await this.withSchema(async schema => {
+      try { return await sendGoogle(schema, useThinking); }
+      catch (error) {
+        if (!(useThinking && error instanceof HttpStatusError && error.status === 400)) throw error;
+        const plain = await sendGoogle(schema, false);
+        this.thinking = false;
+        return plain;
+      }
+    });
     const candidate = result.candidates?.[0];
     if (candidate?.finishReason === 'MAX_TOKENS') throw new ExtractionFailure('OUTPUT_LIMIT', 'Gemini memory extraction reached its output limit');
     if (['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'RECITATION'].includes(candidate?.finishReason)) throw new ExtractionFailure('REFUSED', 'Gemini declined to extract memory from this source');
@@ -144,7 +164,7 @@ export class RoutedExtractionAdapter implements ExtractionAdapter {
     const input = JSON.stringify({ sourceRecordId: source.sourceRecordId, sourceRole: source.sourceRole, sourceText: source.text });
     const result = await this.router.generate(this.binding, { task: 'extract', sourcePolicy: source.modelRoute, allowCloud: this.allowCloud,
       schemaName: 'pal_memory_extraction_v1', schema: MutationProposalBatchSchema, jsonSchema: EXTRACTION_OUTPUT_SCHEMA,
-      system: SYSTEM_PROMPT, input, maxOutputTokens: 2_048, maxInputCodePoints: 32_768, maxOutputCharacters: 64_000 }, signal ?? AbortSignal.timeout(60_000));
+      system: SYSTEM_PROMPT, input, maxOutputTokens: ApiExtractionAdapter.outputTokens, maxInputCodePoints: 32_768, maxOutputCharacters: 64_000 }, signal ?? AbortSignal.timeout(ApiExtractionAdapter.timeoutMs));
     for (const assertion of result.value.assertions) for (const quote of assertion.quotes) if (quote.sourceRecordId !== source.sourceRecordId || !exactOccurrence(source.text, quote.quote, quote.occurrenceIndex)) throw new Error('Extraction model returned a fabricated or mismatched evidence quotation');
     for (const statement of result.value.statements ?? []) if (statement.quote.sourceRecordId !== source.sourceRecordId || !exactOccurrence(source.text, statement.quote.quote, statement.quote.occurrenceIndex)) throw new Error('Extraction model returned a fabricated or mismatched evidence quotation');
     const endpointClass = result.route.adapterId === 'ollama' ? result.route.processing === 'cloud' ? 'ollama_cloud' : result.route.processing === 'remote' ? 'remote' : 'local'

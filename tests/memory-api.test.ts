@@ -211,3 +211,145 @@ test('googleEmbeddings accepts large multi-megabyte high-dimensional batch respo
   assert.equal(vectors.length, 32);
   assert.equal(vectors[0].length, 3072);
 });
+
+test('automatic turn recall with cloud embeddings clears local SQLite watermarks, skips excluded turns, and survives >500ms HTTPS latency', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pal-cloud-recall-clean-'));
+  const service = new MemoryService(dir);
+  clearInterval(service.timer);
+  t.after(async () => { await service.close(); await rm(dir, { recursive: true, force: true }); });
+  service.credentials.key = () => 'fixture-key';
+  const embedCalls: Array<{ taskType: string; text: string }> = [];
+  let delayMs = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url, init) => {
+    assert.ok(String(url).endsWith(':batchEmbedContents'));
+    if (delayMs > 0) await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, delayMs);
+      init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(init.signal?.reason); }, { once: true });
+    });
+    const body = JSON.parse(String(init?.body));
+    for (const r of body.requests) embedCalls.push({ taskType: r.taskType, text: r.content.parts[0].text });
+    return response({
+      embeddings: body.requests.map((r: any) => ({
+        values: /caffeine|espresso/i.test(r.content.parts[0].text) ? [1, 0, 0] : [0, 1, 0],
+      })),
+    });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = original; });
+
+  await service.configure({
+    ...service.configuration,
+    enabled: true,
+    embedding_provider: 'google',
+    embedding_model: 'gemini-embedding-2',
+    extraction_provider: 'google',
+    extraction_model: '',
+    allow_cloud_embedding: true,
+    allow_cloud_memory: true,
+  });
+
+  const scope = await service.call('scope', {
+    key: JSON.stringify([service.configuration.host, '/mod-project']),
+    label: 'Mod Project',
+  });
+  const saved = await service.call('save_text', {
+    scope_id: scope.id,
+    text: 'Espresso is the preferred drink for build nights.',
+    source_role: 'user',
+    sensitivity: 'cloud_allowed',
+  });
+  await service.maintain();
+
+  // Simulate an active turn: foreground=1 pauses background projection while observe_text bumps revision,
+  // and cloud HTTPS embedding takes 650 ms (> local 500 ms policy.deadline_ms).
+  embedCalls.length = 0;
+  delayMs = 650;
+  await service.call('foreground', { active: true });
+  try {
+    const turn = await service.call('observe_text', {
+      scope_id: scope.id,
+      role: 'user',
+      session_id: 'session-1',
+      source_event_id: 'turn-1',
+      text: 'Which caffeine drink is preferred?',
+      sensitivity: 'cloud_allowed',
+    });
+    const recalled = await service.call('retrieve', {
+      scope_id: scope.id,
+      text: 'Which caffeine drink is preferred?',
+      model_route: 'cloud',
+      intent: 'automatic',
+      relevance_floor: true,
+      exclude_observation_ids: [turn.id],
+      recent_session_id: 'session-1',
+    });
+    assert.equal(recalled.mode, 'semantic');
+    assert.deepEqual(recalled.coverage, [], `expected clean coverage, got ${JSON.stringify(recalled.coverage)}`);
+    assert.ok(recalled.results.some((r: any) => r.id === saved.id), 'semantic match cleared automatic recall');
+    assert.deepEqual(embedCalls.map(c => c.taskType), ['RETRIEVAL_QUERY'], 'current excluded turn is not synchronously embedded during recall');
+  } finally {
+    await service.call('foreground', { active: false });
+  }
+});
+
+test('a failed foreground pending_artifacts embed still runs embedding_search with the already-computed query vector', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pal-pending-embed-isolated-'));
+  const service = new MemoryService(dir);
+  clearInterval(service.timer);
+  t.after(async () => { await service.close(); await rm(dir, { recursive: true, force: true }); });
+  service.credentials.key = () => 'fixture-key';
+  let failDocuments = false;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url, init) => {
+    assert.ok(String(url).endsWith(':batchEmbedContents'));
+    const body = JSON.parse(String(init?.body));
+    if (failDocuments && body.requests.some((r: any) => r.taskType === 'RETRIEVAL_DOCUMENT')) {
+      return new Response('upstream timeout', { status: 503 });
+    }
+    return response({
+      embeddings: body.requests.map((r: any) => ({
+        values: /caffeine|espresso/i.test(r.content.parts[0].text) ? [1, 0, 0] : [0, 1, 0],
+      })),
+    });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = original; });
+
+  await service.configure({
+    ...service.configuration,
+    enabled: true,
+    embedding_provider: 'google',
+    embedding_model: 'gemini-embedding-2',
+    extraction_provider: 'google',
+    extraction_model: '',
+    allow_cloud_embedding: true,
+    allow_cloud_memory: true,
+  });
+  const scope = await service.call('scope', {
+    key: JSON.stringify([service.configuration.host, '/mod-project']),
+    label: 'Mod Project',
+  });
+  const embedded = await service.call('save_text', {
+    scope_id: scope.id,
+    text: 'Espresso is the preferred drink for build nights.',
+    source_role: 'user',
+    sensitivity: 'cloud_allowed',
+  });
+  await service.maintain();
+
+  // Add an unembedded saved note from another turn; failing its foreground document embed must not drop already-embedded hits.
+  await service.call('save_text', {
+    scope_id: scope.id,
+    text: 'Unrelated build note awaiting background embedding.',
+    source_role: 'user',
+    sensitivity: 'cloud_allowed',
+  });
+  failDocuments = true;
+  const recalled = await service.call('retrieve', {
+    scope_id: scope.id,
+    text: 'caffeine',
+    model_route: 'cloud',
+  });
+  assert.equal(recalled.mode, 'semantic');
+  assert.ok(recalled.results.some((r: any) => r.id === embedded.id), 'already-embedded semantic hit is preserved');
+  assert.ok(recalled.coverage.includes('semantic_degraded'), 'reports that pending artifacts could not be embedded');
+});

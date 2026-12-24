@@ -29,16 +29,21 @@ export class ReviewInference{
     const profile=settings.profile;
     let reservation:string|undefined;
     const deadline=AbortSignal.any([signal,AbortSignal.timeout(profile.timeoutMs)]);
-    const out=await this.router.generate(binding,{task,sourcePolicy:localOnly?'local_only':'cloud_allowed',allowCloud:profile.allowCloudCuration,
-      schemaName:'memory_'+task+'_1',schema,jsonSchema:z.toJSONSchema(schema),system:prompt,input:JSON.stringify(data),maxOutputTokens:profile.outputLimit,
-      beforeDispatch:async (_route,input)=>{
-        deadline.throwIfAborted();
-        const r=await this.canonical.call('curation_reserve',{...job,task,input,route:_route.fingerprint,output:profile.outputLimit,config_revision:settings.revision},deadline);
-        reservation=r.id;
-      }},deadline);
-    if(reservation&&out.usage)await this.canonical.call('curation_settle',{id:reservation,input:out.usage.inputTokens,output:out.usage.outputTokens});
-    deadline.throwIfAborted();
-    return out;
+    try {
+      const out=await this.router.generate(binding,{task,sourcePolicy:localOnly?'local_only':'cloud_allowed',allowCloud:profile.allowCloudCuration,
+        schemaName:'memory_'+task+'_1',schema,jsonSchema:z.toJSONSchema(schema),system:prompt,input:JSON.stringify(data),maxOutputTokens:profile.outputLimit,
+        beforeDispatch:async (_route,input)=>{
+          deadline.throwIfAborted();
+          const r=await this.canonical.call('curation_reserve',{...job,task,input,route:_route.fingerprint,output:profile.outputLimit,config_revision:settings.revision},deadline);
+          reservation=r.id;
+        }},deadline);
+      if(reservation&&out.usage)await this.canonical.call('curation_settle',{id:reservation,input:out.usage.inputTokens,output:out.usage.outputTokens}).catch(()=>{});
+      deadline.throwIfAborted();
+      return out;
+    } catch (error: any) {
+      if(reservation&&error?.usage)await this.canonical.call('curation_settle',{id:reservation,input:error.usage.inputTokens,output:error.usage.outputTokens}).catch(()=>{});
+      throw error;
+    }
   }
   private activeJobs = new Map<string, AbortController>();
   cancel(id:string){this.activeJobs.get(id)?.abort();}

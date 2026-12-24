@@ -4,7 +4,7 @@ PAL for Minecraft is a native Qt desktop client for Arch Linux and Hyprland. It 
 
 **Contents:** [What it does](#what-it-does) · [Install](#install) · [First steps](#first-steps) · [Conversations](#conversations) · [Workbench](#workbench) · [Research](#research-documents-and-recordings) · [Phone](#on-your-phone) · [Memory](#memory-and-web-search) · [Appearance](#appearance) · [Permissions](#permissions-and-privacy) · [Documentation](#documentation) · [Development](#development)
 
-![Deepslate workspace with Chat and a recent session selected](screenshots/deepslate-selected.png)
+![Original workspace with player and PAL message bubbles and the Activity summary](screenshots/deepslate-original.png)
 
 ## What it does
 
@@ -58,7 +58,7 @@ To run a development build, use `./tools/run.sh --show`. The desktop does not ch
 
 1. Open **Settings → Connections**. Connect Ollama, check that your CLIs are found, or add an API account.
 2. Choose **New session**, pick a provider and project folder, and start talking.
-3. Open **Settings → Themes** to preview palettes. Choose **Original** for the previous PAL for Minecraft look.
+3. The desktop starts in **Original**. Open **Settings → Themes** to preview and switch palettes.
 
 | Keys | |
 | --- | --- |
@@ -76,7 +76,9 @@ In Dolphin, **Start PAL Conversation Here** on a folder opens a new session ther
 
 ## Conversations
 
-The conversation stays visible when you [collapse the sidebar](screenshots/deepslate-rail.png). The [selection and toggle comparison](screenshots/deepslate-controls.png) shows the previous controls on the left and Deepslate on the right.
+The conversation stays visible when you [collapse the sidebar](screenshots/deepslate-rail.png). Your messages appear on the right in dark green. PAL replies on the left in light gray. The circular portraits and nametags identify each speaker.
+
+Open [Activity](screenshots/deepslate-activity.png) below the conversation to search the timeline, filter calls or inspect their output. The collapsed bar keeps the current status and event count visible.
 
 - Replies stream as Markdown with tables, task lists and code. Attach images and files, quote, bookmark, or select text to have it read aloud.
 - **More** (⋯) beside Send holds the rest: model, handoff, context, the clock, style, export, documents and transcription.
@@ -101,13 +103,13 @@ The panes are **Files**, **Preview**, **Changes**, **Images**, **Runs**, **Termi
 
 ## On your phone
 
-PAL Mobile continues your conversations, answers approvals, and, with full access, uses the Workbench and this computer's settings. It talks to your desktop over a network you choose, after you compare six words on both screens, with no account, relay or Google Play service in between. Its update check asks GitHub, and a push app is contacted only if you choose one.
+**PMC Mobile** (`dev.otectus.pmc.mobile`) is the Android companion rebuilt and redesigned for PAL for Minecraft. It runs side-by-side alongside stock PAL Mobile using its own gateway port (`8445`), pairing URI (`pmc-pair://v1/`), mDNS service (`_pmc._tcp.local`), and pinned TLS protocol (`pmc.mobile.v1`), with no account, relay, or Google Play service in between.
 
-- [Download PAL Mobile 2.1.0 for Android](https://github.com/otectus/PAL/releases/download/mobile-dev-v2.1.0/pal-mobile-v2.1.0-dev.apk) · [release notes and checksums](https://github.com/otectus/PAL/releases/tag/mobile-dev-v2.1.0). It needs Android 11 or later. Installed over 2.0.2 or 2.0.0, it keeps the pairing and drafts.
-- Coming from Cere Mobile 0.1.5, open that APK and choose **Update**. The pairing and local data stay. The 0.1.5 update checker looks for the former repository name and can miss this release.
-- A desktop can also pair a web browser, off by default.
+- **Five-tab layout (`Chats · Inbox · Minecraft · Work · Settings`)**: inspect Minecraft target identity, read-only `(dev, ino)`-pinned pack links, cryptographic SHA-256 build parity, and effective resource/data layer winners offline from the dedicated **Minecraft** tab, and attach fenced `<pal_mc_evidence>` directly to a conversation draft.
+- **Full PAL for Minecraft themes**: all 10 desktop palettes (**Deepslate** default, beveled **Original** with dusk landscape, **Stoneborn**, **Overworld**, **Nether**, **End**, **Copper**, **Parchment**, **Classic**, **Minimal**), 6 accents, saturation scaling, and Hybrid/Classic/Modern typography using bundled Jersey 10, Inter, and JetBrains Mono fonts.
+- Enable the desktop gateway in **Settings → PMC Mobile**, then scan the pairing QR (or paste `pmc-pair://v1/…`) and compare the six verification words on both screens.
 
-[Set up a phone](docs/mobile/SETUP.md) · [Security](docs/mobile/SECURITY.md) · [Release channels](docs/mobile/RELEASES.md) · [What each screen can do](docs/FEATURE-MATRIX.md)
+[PMC Mobile Android guide](mobile/android/README.md) · [What each screen can do](docs/FEATURE-MATRIX.md)
 
 ## Memory and web search
 
@@ -117,7 +119,7 @@ Web search is off until you enable it, and works with DuckDuckGo, Brave, Mojeek,
 
 ## Appearance
 
-[Settings → Themes](screenshots/deepslate-themes.png) opens a gallery with live previews, accent and saturation controls. Deepslate is the default. [Original](screenshots/deepslate-original.png) restores gray inventory panels, beveled buttons, pixel lettering and the dusk landscape while keeping the current workspace layout. Selected controls use a pressed stone texture. Classic remains available as a separate dark palette. **Reset theme** returns to Deepslate with automatic accent and full saturation.
+[Settings → Themes](screenshots/deepslate-themes.png) opens a gallery with live previews, accent and saturation controls. New desktop profiles use [Original](screenshots/deepslate-original.png) with gray inventory panels, pressed stone selections, pixel lettering and the dusk landscape. Existing profiles keep their saved theme. [Deepslate](screenshots/deepslate-selected.png) and Classic remain separate dark palettes. **Reset theme** returns to Original with automatic accent and full saturation.
 
 [Settings → Appearance](screenshots/deepslate-appearance.png) controls typography, reading width, spacing, backgrounds and mascot feedback. Original remembers its own typography, background mode and reading width. Switching themes preserves those choices. Hybrid uses Jersey 10 for headings, Inter for reading and JetBrains Mono for code. The font licenses ship in `assets/fonts/`. **Reset appearance** clears local display choices, including project image assignments. It leaves conversations and permissions alone.
 

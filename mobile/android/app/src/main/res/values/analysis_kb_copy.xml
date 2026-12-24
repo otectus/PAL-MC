@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lab_session">Analysis session</string>
+    <string name="lab_session_hint">Python that keeps its variables between cells, on the desktop. Isolated like Code Lab; its state is not saved.</string>
+    <string name="lab_session_off">Code Lab is turned off on the desktop. It runs analysis sessions too.</string>
+    <string name="lab_session_start">Start a session</string>
+    <string name="lab_session_ready">ready</string>
+    <string name="lab_session_busy">running a cell</string>
+    <string name="lab_session_depends">A result here can depend on earlier cells. Make a notebook to check that it holds from a clean start.</string>
+    <string name="lab_session_code">Python for the next cell</string>
+    <string name="lab_session_add_file">Add a file…</string>
+    <string name="lab_session_adds">Adds %1$s</string>
+    <string name="lab_session_no_file">No new file</string>
+    <string name="lab_session_run">Run cell</string>
+    <string name="lab_session_stop_cell">Stop cell</string>
+    <string name="lab_session_notebook">Make a notebook</string>
+    <string name="lab_session_finished">Finished</string>
+    <string name="lab_session_failed">Failed</string>
+    <string name="lab_session_stopped">Stopped</string>
+    <string name="lab_session_variables">Variables</string>
+    <string name="lab_session_no_variables">None yet.</string>
+    <string name="lab_session_clear">Clear variables</string>
+    <string name="lab_session_restart">Restart</string>
+    <string name="lab_session_stop">Stop session</string>
+    <string name="lab_session_clear_body">The session keeps running with the same files. Its cells stay in the run history.</string>
+    <string name="lab_session_lost">Its variables are lost. Results and code stay in the run history.</string>
+    <string name="lab_session_confirm">Continue</string>
+    <plurals name="lab_session_cells">
+        <item quantity="one">%1$d cell</item>
+        <item quantity="other">%1$d cells</item>
+    </plurals>
+    <plurals name="lab_session_files">
+        <item quantity="one">%1$d file, in the library</item>
+        <item quantity="other">%1$d files, in the library</item>
+    </plurals>
+    <string name="kb_try">Try a question…</string>
+    <string name="kb_try_hint">Shows the excerpts a conversation would be given. No model is asked.</string>
+    <string name="kb_question">Question</string>
+    <string name="kb_search">Search</string>
+    <string name="kb_nothing">Nothing matched. A conversation would be told that, not given a guess.</string>
+    <string name="kb_found">Found by %3$s: %1$d of %2$d</string>
+    <string name="kb_conflict">Disagrees with %1$s. Both are given to the model.</string>
+    <string name="kb_stale">This file changed after it was indexed.</string>
+    <string name="kb_weak">Weak match. Shares little with the question.</string>
+    <string name="kb_code">Source code</string>
+    <string name="kb_rebuild">Rebuild index</string>
+</resources>

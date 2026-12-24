@@ -193,3 +193,49 @@ test('extraction statements and hints round-trip and assertions plus statements 
   assert.equal(EXTRACTION_CANDIDATE_LIMIT, 32);
   assert.equal(MutationProposalBatchSchema.safeParse({ ...batch, assertions: Array(32).fill(assertion), statements: batch.statements }).success, false);
 });
+
+test('GoogleTaskAdapter bounds Gemini 3/4 thinking to low, falls back if rejected, and preserves usage on output_limit', async t => {
+  const previous = globalThis.fetch; t.after(() => { globalThis.fetch = previous; });
+  const bodies: any[] = [];
+  globalThis.fetch = async (_input, init = {}) => {
+    const body = JSON.parse(String(init.body)); bodies.push(body);
+    return Response.json({
+      modelVersion: 'gemini-4-neon',
+      candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ thought: true, text: 'thinking' }] } }],
+      usageMetadata: { promptTokenCount: 410, thoughtsTokenCount: 1995 },
+    });
+  };
+  const adapter = taskProviderAdapters().find(value => value.id === 'google')!;
+  const makeRoute = (modelId: string): any => ({
+    connectionRef: 'native:google', connectionRevision: 1, credentialRef: 'provider:google', credentialRevision: 'rev',
+    adapterId: 'google', endpoint: 'https://generativelanguage.googleapis.com/v1beta', modelId, processing: 'cloud',
+    capabilities: adapter.describe({ processing: 'cloud' }), fingerprint: 'f', key: () => 'secret',
+  });
+  const limited = await adapter.generate(makeRoute('gemini-4-neon'), request({ sourcePolicy: 'cloud_allowed', allowCloud: true, maxOutputTokens: 2000 }) as StructuredTaskRequest<unknown>, 'json_schema', false, new AbortController().signal, async () => {});
+  assert.deepEqual(bodies[0].generationConfig.thinkingConfig, { thinkingLevel: 'low' });
+  assert.equal(limited.finish, 'output_limit');
+  assert.deepEqual(limited.usage, { inputTokens: 410, outputTokens: 1995 });
+
+  // Non-3/4 models (e.g. Gemini 2.5) do not get thinkingLevel.
+  bodies.length = 0;
+  globalThis.fetch = async (_input, init = {}) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ modelVersion: 'gemini-2.5-flash', candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"ok":true}' }] } }] });
+  };
+  await adapter.generate(makeRoute('gemini-2.5-flash'), request({ sourcePolicy: 'cloud_allowed', allowCloud: true }) as StructuredTaskRequest<unknown>, 'json_schema', false, new AbortController().signal, async () => {});
+  assert.equal(bodies[0].generationConfig.thinkingConfig, undefined);
+
+  // If a Gemini 3/4 route refuses thinkingConfig with HTTP 400, retry once without it and remember.
+  bodies.length = 0;
+  globalThis.fetch = async (_input, init = {}) => {
+    const body = JSON.parse(String(init.body)); bodies.push(body);
+    if (body.generationConfig?.thinkingConfig) return new Response(JSON.stringify({ error: { message: 'thinkingConfig not supported' } }), { status: 400 });
+    return Response.json({ modelVersion: 'gemini-4-fallback', candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"ok":true}' }] } }] });
+  };
+  const retried = await adapter.generate(makeRoute('gemini-4-fallback'), request({ sourcePolicy: 'cloud_allowed', allowCloud: true }) as StructuredTaskRequest<unknown>, 'json_schema', false, new AbortController().signal, async () => {});
+  assert.equal(retried.finish, 'complete');
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].generationConfig.thinkingConfig, undefined);
+  await adapter.generate(makeRoute('gemini-4-fallback'), request({ sourcePolicy: 'cloud_allowed', allowCloud: true }) as StructuredTaskRequest<unknown>, 'json_schema', false, new AbortController().signal, async () => {});
+  assert.equal(bodies.length, 3, 'remembered that gemini-4-fallback does not accept thinkingConfig');
+});

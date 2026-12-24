@@ -10,6 +10,8 @@ Item {
     signal createRequested()
     signal projectRequested(string cwd)
     property alias panelHost: paneHost
+    property alias sidebarHost: sidebarSlot
+    property bool showSidebarToggle: false
     signal backRequested()
     signal navigateRequested(string target)
     property bool showBackButton: false
@@ -607,6 +609,13 @@ Item {
         RowLayout {
             Layout.fillWidth:true;spacing:Theme.space2
             Layout.preferredHeight: Theme.header
+            // Keep the pane controls at the edges even with a narrow reading column.
+            Layout.leftMargin: chat.showBackButton ? 0 : Theme.space3 - column.x
+            Layout.rightMargin: Layout.leftMargin
+            Item {
+                id: sidebarSlot; visible: chat.showSidebarToggle
+                Layout.preferredWidth: Theme.panelTarget; Layout.preferredHeight: Theme.panelTarget
+            }
             CButton { objectName:"backToSessions";visible:chat.showBackButton;text:"";iconName:"back";help:"Back to sessions";Accessible.name:"Back to sessions";onClicked:chat.backRequested() }
             Text {
                 id:sessionTitle; objectName:"sessionTitle"; visible: !chat.renaming
@@ -726,7 +735,7 @@ Item {
             onProvidersRequested: chat.navigateRequested("connections")
             onProjectRequested: cwd=>chat.projectRequested(cwd)
         }
-        Rectangle { anchors.fill: parent; visible: !!App.session.id; color: Theme.transcript }
+        Rectangle { anchors.fill: parent; visible: !!App.session.id && !Theme.original; color: Theme.transcript }
         ListView {
             id: scroll; objectName:"messageList"; visible: !!App.session.id; anchors.fill: parent; anchors.margins: Theme.space2; clip: true
             spacing:Theme.messageGap;cacheBuffer:300;reuseItems:true
@@ -778,7 +787,6 @@ Item {
                 width:scroll.width-Theme.minimumTarget;spacing:Theme.space2
                 Text { visible: (App.session.queuedCount||0)>0; width:parent.width; text: App.session.queuedCount+(App.session.queuedCount===1?" message queued":" messages queued")+" · sends after this turn"; color:Theme.cyan;font.pixelSize:Theme.secondary;wrapMode:Text.Wrap }
                 Text { objectName:"pendingUpdates"; readonly property int waiting:App.session.pendingUpdates||0; visible:waiting>0;width:parent.width;text:waiting+(waiting===1?" delegated result is waiting":" delegated results are waiting")+(chat.busy?" · reported when this turn ends":" · reported after your next message");color:Theme.cyan;font.pixelSize:Theme.secondary;wrapMode:Text.Wrap }
-                Text { visible: chat.busy; width:parent.width; text: chat.activityStatus(); color: chat.pendingApprovals.length ? Theme.gold : Theme.cyan; font.pixelSize: Theme.secondary;wrapMode:Text.Wrap }
                 Repeater {
                     model: chat.pendingQuestions
                     ApprovalCard {
@@ -824,22 +832,31 @@ Item {
         CButton { objectName:"latestMessages"; visible: !chat.follow && !!App.session.id; anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("Latest messages"); iconName:"down"; prominent: true; onClicked: chat.jumpToLatest() }
     }
     ActivityPanel {
-        id:activityPanel;objectName:"activityPanel";visible:!!App.session.id&&(chat.busy||App.activityCount>0||chat.agents.length>0||App.hasOlderMessages);Layout.fillWidth:true
+        id:activityPanel;objectName:"activityPanel";visible:!!App.session.id&&(chat.busy||App.activityCount>0||chat.agents.length>0||App.hasOlderMessages||pendingInput.length>0);Layout.fillWidth:true
         onExpandedChanged:if(!chat.restoringView)chat.viewPristine=false
         onRetryRequested:title=>{
             chat.suggestion("Review the failed step “"+title+"” and retry it if appropriate.")
             expanded=false
         }
         Layout.preferredHeight:implicitHeight
-        readonly property real heightLimit: Math.max(0, Math.min(chat.height * .5, chat.height - Theme.editorLarge))
-        maximumHeight: Math.min(heightLimit, Math.max(Theme.detailHeight + Theme.space2,
+        // On short windows the page can scroll. Leave at least one event visible
+        // even with search open, and keep the collapse control in the viewport.
+        readonly property real heightLimit: Math.max(minimumTimelineHeight, Math.min(chat.height * .5, chat.height - Theme.editorLarge))
+        maximumHeight: Math.min(heightLimit, Math.max(minimumTimelineHeight,
             WorkbenchState.layout.activityHeight || (chat.compactWidth ? Theme.activityCompact : Theme.menuMaxHeight)))
+        onHeightChanged: if (expanded && visible) Qt.callLater(revealTimeline)
+        function revealTimeline() {
+            if (!expanded || !visible || !chatPage.interactive) return
+            const top = mapToItem(chatPage.contentItem, 0, 0).y
+            const target = Math.min(top, Math.max(chatPage.contentY, top + height - chatPage.height))
+            chatPage.contentY = Math.max(0, Math.min(target, chatPage.contentHeight - chatPage.height))
+        }
     }
     PaneGrip {
-        objectName: "activityResize"; visible: activityPanel.visible && activityPanel.expanded
+        objectName: "activityResize"; visible: activityPanel.visible && activityPanel.expanded && maximum > minimum
         Layout.fillWidth: true; Layout.preferredHeight: Theme.minimumTarget
         coordinateSpace: chat; label: qsTr("Resize activity"); vertical: true
-        extent: activityPanel.maximumHeight; minimum: Math.min(Theme.detailHeight + Theme.space2, maximum); maximum: activityPanel.heightLimit
+        extent: activityPanel.maximumHeight; minimum: activityPanel.minimumTimelineHeight; maximum: activityPanel.heightLimit
         onResized: size => WorkbenchState.layout.activityHeight = size
         onResetRequested: WorkbenchState.layout.activityHeight = 0
     }

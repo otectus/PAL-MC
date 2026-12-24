@@ -95,6 +95,7 @@ export type TaskProbeResult = {
   model: string;
   modelVersion?: string;
   modelDigest?: string;
+  usage?: StructuredTaskResult<unknown>['usage'];
 };
 
 export class TaskModelRouter {
@@ -156,10 +157,10 @@ export class TaskModelRouter {
   }
 
   async probe(binding: TaskModelBinding, sourcePolicy: 'local_only' | 'cloud_allowed', allowCloud: boolean, signal: AbortSignal,
-    beforeDispatch?: StructuredTaskRequest<unknown>['beforeDispatch']): Promise<TaskProbeResult> {
+    beforeDispatch?: StructuredTaskRequest<unknown>['beforeDispatch'], maxOutputTokens = 1024): Promise<TaskProbeResult> {
     const request = { task: 'assess' as const, sourcePolicy, allowCloud, schemaName: 'pal_memory_probe_v1', schema: probeSchema, jsonSchema: probeJsonSchema,
       system: 'This is a synthetic capability test. Return the requested abstention object and cite only the supplied synthetic evidence ID.',
-      input: 'Target synthetic-target has no factual content. Abstain with evidence ID synthetic-evidence.', maxOutputTokens: 256, beforeDispatch };
+      input: 'Target synthetic-target has no factual content. Abstain with evidence ID synthetic-evidence.', maxOutputTokens, beforeDispatch };
     const initial = await this.prepared(binding, signal);
     for (const mode of ['json_schema', 'json_object', 'text_json'] as const) {
       if (initial.capabilities.outputModes[mode] === 'unsupported') continue;
@@ -167,7 +168,7 @@ export class TaskModelRouter {
         const result = await this.run(binding, request, signal, mode);
         this.recordCapabilities(result.route.fingerprint, { [mode]: 'supported' });
         return { route: result.route, outputMode: mode, checked: { structuredOutput: true, abstention: true, evidenceIds: true, finishState: true },
-          model: result.model, modelVersion: result.modelVersion, modelDigest: result.modelDigest };
+          model: result.model, modelVersion: result.modelVersion, modelDigest: result.modelDigest, usage: result.usage };
       } catch (error) {
         signal.throwIfAborted();
         const message = error instanceof Error ? error.message : '';
@@ -249,7 +250,7 @@ export class TaskModelRouter {
       };
       const response = await adapter.generate(current, request as StructuredTaskRequest<unknown>, mode, attempt === 1, signal, beforeNetworkAttempt);
       await this.recheck(pinned, signal);
-      if (response.finish !== 'complete') throw new TaskProviderFinishError(response.finish);
+      if (response.finish !== 'complete') throw new TaskProviderFinishError(response.finish, response.usage);
       if (response.text.length > (request.maxOutputCharacters ?? 256_000)) throw new Error('Task response exceeded the configured output bound');
       try {
         const value = request.schema.parse(parseOneJsonObject(response.text));

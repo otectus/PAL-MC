@@ -88,7 +88,7 @@ endif()
 
 install(TARGETS pal-mc RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/pal-mc)
 install(PROGRAMS tools/pal-mc DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(DIRECTORY qml assets broker DESTINATION ${CMAKE_INSTALL_DATADIR}/pal-mc
+install(DIRECTORY qml assets broker protocol DESTINATION ${CMAKE_INSTALL_DATADIR}/pal-mc
   PATTERN "__pycache__" EXCLUDE
   PATTERN "*.pyc" EXCLUDE
   PATTERN "pal-memory-emitter.py" EXCLUDE

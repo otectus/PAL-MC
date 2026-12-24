@@ -132,7 +132,7 @@ public:
     Q_INVOKABLE void openMessageLink(const QString &link, const QString &directory);
     Q_INVOKABLE QString messageCodeAt(QQuickTextDocument *document, int position) const;
     Q_INVOKABLE void highlightCode(QQuickTextDocument *document, const QString &language, int size);
-    Q_INVOKABLE QVariantList formatMessage(QQuickTextDocument *document, qreal proseWidth, qreal spacing, qreal headerHeight, qreal lineHeight, qreal tableWidth, int codeSize);
+    Q_INVOKABLE QVariantList formatMessage(QQuickTextDocument *document, qreal proseWidth, qreal spacing, qreal headerHeight, qreal lineHeight, qreal tableWidth, int codeSize, bool fromUser);
     Q_INVOKABLE void routeMessageWheel(QObject *viewport);
     Q_INVOKABLE void setPaletteTokens(const QVariantMap &tokens);
     Q_INVOKABLE void playFeedback();
