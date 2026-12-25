@@ -2,7 +2,6 @@
     <string name="tools_more">More actions</string>
     <string name="tools_read">Read its text</string>
     <string name="tools_table">Check the table</string>
-    <string name="tools_translate">Translate</string>
     <string name="tools_details">Image details</string>
     <string name="tools_ocr">Read text in the image</string>
     <string name="tools_ask">Ask about it</string>
@@ -24,10 +23,6 @@
     <string name="tools_table_shape">Rows: %1$d · Columns: %2$d</string>
     <string name="tools_table_column">%1$s · %2$s · distinct: %3$d</string>
     <string name="tools_table_missing">missing: %1$d</string>
-    <string name="tools_translate_title">Translate %1$s</string>
-    <string name="tools_translate_hint">The desktop’s text helper makes a new file beside the original. Headings, lists and code stay as they are.</string>
-    <string name="tools_language">Language, such as German</string>
-    <string name="tools_glossary">Terms to keep: term = translation, one per line</string>
     <string name="tools_detail_size">Size</string>
     <string name="tools_detail_size_value">%1$d × %2$d px</string>
     <string name="tools_detail_format">Format</string>
@@ -167,4 +162,6 @@
     <string name="tools_preview_ok">The service accepts these settings as they are.</string>
     <string name="tools_preview_estimate">Configured cost estimate: %1$s %2$s</string>
     <string name="tools_target">Edit %1$s</string>
+    <string name="tools_trash_interrupted">PAL stopped while moving this item. Check the original location before restoring it.</string>
+    <string name="tools_trash_duplicate">The original is still in place; the trash holds a checked copy.</string>
 </resources>

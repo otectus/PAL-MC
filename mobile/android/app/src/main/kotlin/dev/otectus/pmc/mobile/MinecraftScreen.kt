@@ -47,7 +47,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,12 +55,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -74,11 +75,15 @@ import dev.otectus.pmc.mobile.data.ConnectionState
 import dev.otectus.pmc.mobile.data.MobileState
 import dev.otectus.pmc.mobile.data.OwnerNegotiation
 import dev.otectus.pmc.mobile.data.PALRepository
+import dev.otectus.pmc.mobile.protocol.AnalysisReport
 import dev.otectus.pmc.mobile.protocol.LinkGrant
-import dev.otectus.pmc.mobile.protocol.MinecraftEvidenceFencer
-import dev.otectus.pmc.mobile.protocol.MinecraftProfile
+import dev.otectus.pmc.mobile.protocol.LinkSharing
+import dev.otectus.pmc.mobile.protocol.MinecraftOperation
+import dev.otectus.pmc.mobile.protocol.MinecraftProfileResponse
 import dev.otectus.pmc.mobile.protocol.MinecraftStatus
 import dev.otectus.pmc.mobile.protocol.ParityArtifact
+import dev.otectus.pmc.mobile.protocol.ParityChecks
+import dev.otectus.pmc.mobile.protocol.ParityChoice
 import dev.otectus.pmc.mobile.protocol.ParityReport
 import dev.otectus.pmc.mobile.protocol.ResourceLayerEntry
 import dev.otectus.pmc.mobile.protocol.ResourceResolution
@@ -87,19 +92,16 @@ import dev.otectus.pmc.mobile.protocol.TargetIdentity
 import dev.otectus.pmc.mobile.protocol.WireCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * First-class offline deterministic Minecraft Workspace inspector for PMC Mobile.
- * Talks exclusively to PAL for MC's `minecraft.v1` broker RPCs:
- * - Target Identity (`mc.detect`)
- * - Read-only `(dev, ino)`-pinned Linked Packs (`mc.links.list` + `owner.mc.links.*`)
- * - Cryptographic SHA-256 Mod ↔ Instance Build Parity (`mc.parity`)
- * - Effective Resource & Data Layer Resolver (`mc.resolveResource`)
- * - Fenced `<pal_mc_evidence>` attachment into conversation drafts
- * - JAR Index & Modding Profile maintenance (`mc.status`, `owner.mc.invalidate`, `owner.mc.profile.*`)
+ * The Minecraft tools of a conversation's project, computed on the desktop without a model.
+ * Every question goes through `mc.run`, which the phone can stop; a desktop without `minecraft.analysis.v1` answers the
+ * two older calls instead. Evidence stays on the desktop: a message carries only the id of a report kept there.
  */
 @Composable
 internal fun MinecraftScreen(
@@ -111,6 +113,7 @@ internal fun MinecraftScreen(
 ) {
     val palette = LocalPmcPalette.current
     val scope = rememberCoroutineScope()
+    val strings = LocalResources.current
     if (state.connection !is ConnectionState.Online) {
         RecoveryPage(state, repository::retry)
         return
@@ -163,16 +166,14 @@ internal fun MinecraftScreen(
     var loadingTarget by remember { mutableStateOf(false) }
     var targetError by remember { mutableStateOf<String?>(null) }
 
-    var parity by remember(selectedSessionId, selectedProjectId, selectedLinkId) { mutableStateOf<ParityReport?>(null) }
-    var parityLoading by remember { mutableStateOf(false) }
-    var parityError by remember { mutableStateOf<String?>(null) }
     var showAuxAndStrays by rememberSaveable { mutableStateOf(false) }
-
+    var chosenBuild by remember(selectedSessionId, selectedProjectId) { mutableStateOf<ParityChoice?>(null) }
     var resourceId by rememberSaveable { mutableStateOf("") }
     var resourceDomain by rememberSaveable { mutableStateOf("auto") }
-    var resolution by remember(selectedSessionId, selectedProjectId, selectedLinkId) { mutableStateOf<ResourceResolution?>(null) }
-    var resolveLoading by remember { mutableStateOf(false) }
-    var resolveError by remember { mutableStateOf<String?>(null) }
+    val parity = remember { McQuery<ParityReport>() }
+    val resolution = remember { McQuery<ResourceResolution>() }
+    val analysis = remember { McQuery<AnalysisReport>() }
+    var operations by remember { mutableStateOf<List<MinecraftOperation>>(emptyList()) }
 
     var attachBanner by remember { mutableStateOf<String?>(null) }
     var actionNotice by remember { mutableStateOf<String?>(null) }
@@ -197,10 +198,9 @@ internal fun MinecraftScreen(
                     projectId = project?.id,
                 )
                 links = foundLinks
-                if (selectedLinkId == null || foundLinks.none { it.id == selectedLinkId }) {
-                    selectedLinkId = foundLinks.firstOrNull { it.status == "available" }?.id
-                        ?: foundLinks.firstOrNull()?.id
-                }
+                // The desktop keeps the choice; a phone without the owner's authority keeps its own for this visit.
+                val kept = foundLinks.firstOrNull { it.selected } ?: foundLinks.firstOrNull { it.id == selectedLinkId }
+                selectedLinkId = (kept ?: foundLinks.firstOrNull { it.status == "available" } ?: foundLinks.firstOrNull())?.id
             } else {
                 identity = null
                 links = emptyList()
@@ -209,7 +209,7 @@ internal fun MinecraftScreen(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Exception) {
-            targetError = err.message ?: "Could not inspect Minecraft workspace."
+            targetError = err.message ?: strings.getString(R.string.mc_inspect_failed)
         } finally {
             loadingTarget = false
         }
@@ -218,26 +218,77 @@ internal fun MinecraftScreen(
     LaunchedEffect(selectedSessionId, selectedProjectId, refreshNonce, state.connection) {
         loadTarget()
     }
-
-    fun attachEvidenceToSession(label: String, json: String) {
-        val target = session ?: return
-        val fenced = MinecraftEvidenceFencer.fence(label, json)
-        val existing = state.drafts[target.id]?.text.orEmpty()
-        val combined = if (existing.isBlank()) fenced else "$existing\n\n$fenced"
-        repository.editDraft(target.id, combined)
-        attachBanner = "$label attached to \"${target.title}\" draft."
+    LaunchedEffect(state.connection) {
+        operations = if (state.supports("mc.catalog") && state.supports("mc.run")) runCatching { repository.mcCatalog() }.getOrDefault(emptyList()).filter { !it.core } else emptyList()
     }
+    LaunchedEffect(selectedSessionId, selectedProjectId) {
+        for (query in listOf(parity, resolution, analysis)) { query.stop(repository::mcCancel); query.clear() }
+    }
+
+    val activeLink = links.firstOrNull { it.id == selectedLinkId }
+    // Everything an answer depends on. A changed link, permission, choice or input makes the shown answer an earlier one.
+    fun linkState(link: LinkGrant?) = link?.let { listOf(it.id, it.revision, it.status, it.policy, it.updated).joinToString("/") }.orEmpty()
+    val place = "$selectedSessionId|$selectedProjectId"
+    val resource = resourceId.trim()
+    val paritySubject by rememberUpdatedState(listOf(place, linkState(activeLink), chosenBuild).joinToString("|"))
+    val resourceSubject by rememberUpdatedState(listOf(place, linkState(activeLink), resource, resourceDomain).joinToString("|"))
+    val linksState by rememberUpdatedState(place + "|" + links.joinToString(";", transform = ::linkState))
+    fun analysisSubject(name: String, args: JsonObject) = "$linksState|$name|$args"
+
+    fun checkParity(choice: ParityChoice?) {
+        val link = activeLink ?: return
+        chosenBuild = choice
+        scope.launch {
+            parity.run({ paritySubject }, repository::mcCancel) { id ->
+                if (state.supports("mc.run")) WireCodec.json.decodeFromJsonElement(ParityReport.serializer(), repository.mcRun("mc_check_parity", buildJsonObject {
+                    put("linkId", link.id)
+                    choice?.let { put("modId", it.modId); if (it.loader != "unknown") put("loader", it.loader); if (it.module.isNotEmpty()) put("module", it.module) }
+                }, id, session?.id, project?.id))
+                else repository.mcCheckParity(sessionId = session?.id, projectId = project?.id, linkId = link.id, modId = choice?.modId)
+            }
+        }
+    }
+    fun resolveResource() {
+        val link = activeLink; val domain = resourceDomain.takeUnless { it == "auto" }
+        if (resource.isEmpty()) return
+        scope.launch {
+            resolution.run({ resourceSubject }, repository::mcCancel) { id ->
+                if (state.supports("mc.run")) WireCodec.json.decodeFromJsonElement(ResourceResolution.serializer(), repository.mcRun("mc_resolve_resource", buildJsonObject {
+                    put("resourceId", resource); link?.let { put("linkId", it.id) }; domain?.let { put("domain", it) }
+                }, id, session?.id, project?.id))
+                else repository.mcResolveResource(resourceId = resource, sessionId = session?.id, projectId = project?.id, linkId = link?.id, domain = domain)
+            }
+        }
+    }
+    /** The desktop keeps the report; the next message carries its id, which the desktop authorizes again when it is sent. */
+    fun attach(reportId: String?, label: String, findings: List<String> = emptyList()) {
+        val target = session ?: return
+        if (reportId == null) return
+        scope.launch {
+            actionError = null; attachBanner = null
+            ownerCall { repository.mcAttach(target.id, reportId, findings) }.onSuccess { kept ->
+                val refused = ComposerReferences.add(target.id, label, kept.ref)
+                if (refused != null) actionError = strings.getString(refused)
+                else { attachBanner = strings.getString(R.string.mc_attached, target.title); actionError = kept.problem.ifEmpty { null } }
+            }.onFailure { actionError = it.message }
+        }
+    }
+    val canAttach = session?.mode == "managed" && state.supports("mc.evidence.attach")
+    val pin: (suspend (String, String, Boolean) -> Unit)? = if (state.supports("mc.pin")) { report, fingerprint, pinned -> repository.mcPin(report, fingerprint, pinned, session?.id, project?.id) } else null
+    suspend fun page(report: String, field: String, offset: Int) = repository.mcPage(report, field, offset, session?.id, project?.id)
 
     if (linkPickerOpen && state.owner) {
         MinecraftLinkPicker(
             repository = repository,
             startPath = session?.project ?: project?.path,
             onDismiss = { linkPickerOpen = false },
-            onChoose = { targetPath, label, allowCloud ->
+            sessionId = session?.id,
+            defaults = state.supports("mc.links.defaults"),
+            onChoose = { targetPath, label, sharing ->
                 linkPickerOpen = false
                 val sourceCwd = identity?.rootPath ?: session?.project ?: project?.path
                 if (sourceCwd.isNullOrBlank()) {
-                    actionError = "Select a session or project folder before linking a pack."
+                    actionError = strings.getString(R.string.mc_choose_target)
                     return@MinecraftLinkPicker
                 }
                 scope.launch {
@@ -252,15 +303,12 @@ internal fun MinecraftScreen(
                                 put("sourceCwd", sourceCwd)
                                 put("targetPath", targetPath)
                                 if (label.isNotBlank()) put("label", label.trim())
-                                put("policy", buildJsonObject {
-                                    put("remote", allowCloud)
-                                    put("cloud", allowCloud)
-                                })
+                                put("policy", policyJson(sharing))
                             },
-                            "Link Minecraft pack ${targetPath.substringAfterLast('/')}",
+                            strings.getString(R.string.mc_link_review, targetPath.substringAfterLast('/')),
                         )
                     }.onSuccess {
-                        actionNotice = "Linked ${targetPath.substringAfterLast('/')} (read-only)."
+                        actionNotice = strings.getString(R.string.mc_linked, targetPath.substringAfterLast('/'))
                         refreshNonce++
                     }.onFailure { actionError = it.message }
                 }
@@ -268,8 +316,6 @@ internal fun MinecraftScreen(
         )
         return
     }
-
-    val activeLink = links.firstOrNull { it.id == selectedLinkId }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -368,7 +414,7 @@ internal fun MinecraftScreen(
                     Text(stringResource(R.string.mc_choose_target), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(PALLayout.tight))
                     Text(
-                        "Open or create a Minecraft mod or modpack conversation on your desktop, or grant a project to inspect it here.",
+                        stringResource(R.string.mc_choose_target_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.muted,
                     )
@@ -388,31 +434,20 @@ internal fun MinecraftScreen(
                 links = links,
                 selectedLinkId = selectedLinkId,
                 isOwner = state.owner && state.supports("owner.mc.links.add"),
-                onSelect = { selectedLinkId = it },
+                onSelect = { id ->
+                    selectedLinkId = id
+                    if (state.owner && state.supports("owner.mc.links.select")) scope.launch {
+                        ownerCall { repository.mutate("owner.mc.links.select", buildJsonObject { put("id", id) }) }.onFailure { actionError = it.message }
+                    }
+                },
                 onAdd = { linkPickerOpen = true },
-                onToggleCloud = { link, allowCloud ->
+                onShare = { link, sharing ->
                     scope.launch {
                         actionError = null
                         actionNotice = null
                         ownerCall {
-                            signed(
-                                activity,
-                                repository,
-                                "owner.mc.links.setPolicy",
-                                buildJsonObject {
-                                    put("id", link.id)
-                                    put("policy", buildJsonObject {
-                                        put("remote", allowCloud)
-                                        put("cloud", allowCloud)
-                                    })
-                                },
-                                if (allowCloud) "Allow hosted providers for ${link.label.ifBlank { link.targetPath.substringAfterLast('/') }}"
-                                else "Restrict ${link.label.ifBlank { link.targetPath.substringAfterLast('/') }} to local models",
-                            )
-                        }.onSuccess {
-                            actionNotice = if (allowCloud) "Cloud/hosted access enabled for link." else "Link restricted to local models."
-                            refreshNonce++
-                        }.onFailure { actionError = it.message }
+                            signed(activity, repository, "owner.mc.links.setPolicy", buildJsonObject { put("id", link.id); put("policy", policyJson(sharing)) }, strings.getString(R.string.mc_sharing_review, link.name))
+                        }.onSuccess { actionNotice = strings.getString(R.string.mc_sharing_changed, link.name); refreshNonce++ }.onFailure { actionError = it.message }
                     }
                 },
                 onRemove = { removingLink = it },
@@ -424,35 +459,16 @@ internal fun MinecraftScreen(
             ParityCard(
                 identity = identity,
                 activeLink = activeLink,
-                parity = parity,
-                loading = parityLoading,
-                error = parityError,
+                query = parity,
+                current = parity.current(paritySubject),
                 showAuxAndStrays = showAuxAndStrays,
                 onToggleAux = { showAuxAndStrays = !showAuxAndStrays },
-                canAttach = session != null,
-                onCheck = {
-                    val link = activeLink ?: return@ParityCard
-                    scope.launch {
-                        parityLoading = true
-                        parityError = null
-                        ownerCall {
-                            repository.mcCheckParity(
-                                sessionId = session?.id,
-                                projectId = project?.id,
-                                linkId = link.id,
-                                modId = identity?.modId,
-                            )
-                        }.onSuccess { parity = it }
-                            .onFailure { parityError = it.message ?: "Parity check failed." }
-                        parityLoading = false
-                    }
-                },
-                onAttach = { report ->
-                    attachEvidenceToSession(
-                        "Minecraft Build Parity (${report.verdict})",
-                        WireCodec.json.encodeToString(ParityReport.serializer(), report),
-                    )
-                },
+                canAttach = canAttach,
+                onCheck = { checkParity(chosenBuild) },
+                onChoose = ::checkParity,
+                onStop = { scope.launch { parity.stop(repository::mcCancel) } },
+                onAttach = { report -> attach(report.reportId, strings.getString(R.string.mc_evidence_parity, report.modId ?: activeLink?.name.orEmpty())) },
+                loadPage = ::page,
             )
         }
 
@@ -464,35 +480,26 @@ internal fun MinecraftScreen(
                 domain = resourceDomain,
                 onDomainChange = { resourceDomain = it },
                 activeLink = activeLink,
-                resolution = resolution,
-                loading = resolveLoading,
-                error = resolveError,
-                canAttach = session != null,
-                onResolve = {
-                    val cleaned = resourceId.trim()
-                    if (cleaned.isEmpty()) return@ResourceResolverCard
-                    scope.launch {
-                        resolveLoading = true
-                        resolveError = null
-                        ownerCall {
-                            repository.mcResolveResource(
-                                resourceId = cleaned,
-                                sessionId = session?.id,
-                                projectId = project?.id,
-                                linkId = activeLink?.id,
-                                domain = resourceDomain.takeUnless { it == "auto" },
-                            )
-                        }.onSuccess { resolution = it }
-                            .onFailure { resolveError = it.message ?: "Resource resolution failed." }
-                        resolveLoading = false
-                    }
-                },
-                onAttach = { resolved ->
-                    attachEvidenceToSession(
-                        "Minecraft Resource Resolution (${resolved.resourceId})",
-                        WireCodec.json.encodeToString(ResourceResolution.serializer(), resolved),
-                    )
-                },
+                query = resolution,
+                current = resolution.current(resourceSubject),
+                canAttach = canAttach,
+                onResolve = ::resolveResource,
+                onStop = { scope.launch { resolution.stop(repository::mcCancel) } },
+                onAttach = { resolved -> attach(resolved.reportId, resolved.resourceId) },
+                loadPage = ::page,
+            )
+        }
+
+        // Every other operation of the desktop's catalog, with a form built from its own input schema
+        if (operations.isNotEmpty()) item(key = "mc-analyses") {
+            AnalysesCard(
+                operations = operations, links = links, selectedLinkId = selectedLinkId, query = analysis, subject = ::analysisSubject, canAttach = canAttach,
+                onRun = { name, args -> scope.launch {
+                    analysis.run({ analysisSubject(name, args) }, repository::mcCancel) { id -> WireCodec.json.decodeFromJsonElement(AnalysisReport.serializer(), repository.mcRun(name, args, id, session?.id, project?.id)) }
+                } },
+                onStop = { scope.launch { analysis.stop(repository::mcCancel) } },
+                onAttach = { name, findings -> attach(analysis.value?.reportId, operations.firstOrNull { it.name == name }?.title ?: name, findings) },
+                loadPage = ::page, pin = pin,
             )
         }
 
@@ -508,7 +515,7 @@ internal fun MinecraftScreen(
                             actionNotice = null
                             ownerCall { repository.mcInvalidateCache() }
                                 .onSuccess {
-                                    actionNotice = "JAR metadata index purged on desktop."
+                                    actionNotice = strings.getString(R.string.mc_index_purged)
                                     refreshNonce++
                                 }.onFailure { actionError = it.message }
                         }
@@ -521,7 +528,7 @@ internal fun MinecraftScreen(
 
     // Confirm link removal dialog
     removingLink?.let { link ->
-        val display = link.label.ifBlank { link.targetPath.substringAfterLast('/') }
+        val display = link.name
         AlertDialog(
             onDismissRequest = { removingLink = null },
             title = { Text("${stringResource(R.string.mc_link_remove)} $display?") },
@@ -539,12 +546,10 @@ internal fun MinecraftScreen(
                                     repository,
                                     "owner.mc.links.remove",
                                     buildJsonObject { put("id", link.id) },
-                                    "Remove Minecraft link $display",
+                                    strings.getString(R.string.mc_link_remove) + " " + display,
                                 )
                             }.onSuccess {
-                                actionNotice = "Removed link $display."
-                                parity = null
-                                resolution = null
+                                actionNotice = strings.getString(R.string.mc_link_removed, display)
                                 refreshNonce++
                             }.onFailure { actionError = it.message }
                         }
@@ -565,9 +570,9 @@ internal fun MinecraftScreen(
             onDismiss = { profileDialogOpen = false },
             onSaved = {
                 profileDialogOpen = false
-                actionNotice = "Modding profile saved on desktop."
+                actionNotice = strings.getString(R.string.mc_profile_saved)
             },
-            onError = { actionError = it },
+            patch = state.supports("owner.mc.profile.patch"),
         )
     }
 }
@@ -753,7 +758,7 @@ private fun LinkedPacksCard(
     isOwner: Boolean,
     onSelect: (String) -> Unit,
     onAdd: () -> Unit,
-    onToggleCloud: (LinkGrant, Boolean) -> Unit,
+    onShare: (LinkGrant, LinkSharing) -> Unit,
     onRemove: (LinkGrant) -> Unit,
 ) {
     val palette = LocalPmcPalette.current
@@ -785,7 +790,7 @@ private fun LinkedPacksCard(
                     val active = link.id == selectedLinkId
                     val statusTone = when (link.status) {
                         "available" -> palette.success
-                        "missing" -> palette.amber
+                        "missing", "relink" -> palette.amber
                         "replaced" -> palette.danger
                         else -> palette.muted
                     }
@@ -808,7 +813,7 @@ private fun LinkedPacksCard(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = link.label.ifBlank { link.targetPath.substringAfterLast('/') },
+                                    text = link.name,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f),
@@ -816,7 +821,7 @@ private fun LinkedPacksCard(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 PmcBadge(
-                                    text = link.status ?: "pinned",
+                                    text = stringResource(linkStatus(link.status)),
                                     containerColor = palette.badgeSurface,
                                     contentColor = statusTone,
                                     borderColor = statusTone.copy(alpha = 0.6f),
@@ -834,36 +839,12 @@ private fun LinkedPacksCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.faint,
                             )
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = if (link.policy.cloud || link.policy.remote) {
-                                        "Read-only · ${stringResource(R.string.mc_link_cloud_allowed)}"
-                                    } else {
-                                        "Read-only · ${stringResource(R.string.mc_link_local_only)}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.muted,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (isOwner) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Switch(
-                                            checked = link.policy.cloud || link.policy.remote,
-                                            onCheckedChange = { onToggleCloud(link, it) },
-                                        )
-                                        IconButton(onClick = { onRemove(link) }) {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = stringResource(R.string.mc_link_remove),
-                                                tint = palette.danger,
-                                            )
-                                        }
-                                    }
-                                }
+                            if (link.status == "relink") Text(stringResource(R.string.mc_link_relink_note), style = MaterialTheme.typography.bodySmall, color = palette.amber)
+                            SharingChoice(LinkSharing.of(link.policy), isOwner) { if (it != LinkSharing.of(link.policy)) onShare(link, it) }
+                            if (isOwner) TextButton({ onRemove(link) }) {
+                                Icon(Icons.Default.Delete, null, Modifier.size(18.dp), tint = palette.danger)
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.mc_link_remove), color = palette.danger)
                             }
                         }
                     }
@@ -877,15 +858,18 @@ private fun LinkedPacksCard(
 private fun ParityCard(
     identity: TargetIdentity?,
     activeLink: LinkGrant?,
-    parity: ParityReport?,
-    loading: Boolean,
-    error: String?,
+    query: McQuery<ParityReport>,
+    current: Boolean,
     showAuxAndStrays: Boolean,
     onToggleAux: () -> Unit,
     canAttach: Boolean,
     onCheck: () -> Unit,
+    onChoose: (ParityChoice?) -> Unit,
+    onStop: () -> Unit,
     onAttach: (ParityReport) -> Unit,
+    loadPage: suspend (String, String, Int) -> JsonObject,
 ) {
+    val parity = query.value; val loading = query.busy; val error = query.error
     val palette = LocalPmcPalette.current
     PmcCard {
         Row(
@@ -899,11 +883,11 @@ private fun ParityCard(
                 modifier = Modifier.weight(1f).semantics { heading() },
             )
             Button(
-                onClick = onCheck,
-                enabled = !loading && activeLink != null && activeLink.status != "missing" && activeLink.status != "replaced",
+                onClick = if (loading) onStop else onCheck,
+                enabled = loading || activeLink?.status == "available",
                 shape = MaterialTheme.shapes.small,
             ) {
-                Text(stringResource(if (parity == null) R.string.mc_check_parity else R.string.mc_recheck_parity))
+                Text(stringResource(if (loading) R.string.mc_stop else if (parity == null) R.string.mc_check_parity else R.string.mc_recheck_parity))
             }
         }
         Spacer(Modifier.height(PALLayout.small))
@@ -911,8 +895,7 @@ private fun ParityCard(
             Text(stringResource(R.string.mc_parity_needs_link), style = MaterialTheme.typography.bodySmall, color = palette.muted)
         } else {
             Text(
-                "Target: ${activeLink.label.ifBlank { activeLink.targetPath.substringAfterLast('/') }}" +
-                    (identity?.modId?.let { " · modId: $it" }.orEmpty()),
+                stringResource(R.string.mc_against, activeLink.name) + identity?.modId?.let { " · $it" }.orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.muted,
             )
@@ -927,6 +910,7 @@ private fun ParityCard(
         }
         parity?.let { report ->
             Spacer(Modifier.height(PALLayout.groupGap))
+            if (!current && !loading) StaleNotice()
             val (bannerBg, bannerBorder, bannerFg) = verdictColors(report.verdict, palette)
             Surface(
                 shape = MaterialTheme.shapes.small,
@@ -941,7 +925,7 @@ private fun ParityCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = report.verdict.replace('_', ' ').uppercase(),
+                            text = stringResource(parityVerdict(report.verdict)),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = bannerFg,
@@ -958,6 +942,14 @@ private fun ParityCard(
                     Text(report.summary, style = MaterialTheme.typography.bodySmall, color = palette.text)
                 }
             }
+            if (report.choices.isNotEmpty()) {
+                Spacer(Modifier.height(PALLayout.small))
+                Text(stringResource(R.string.mc_parity_choose), style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    report.choices.forEach { choice -> OutlinedButton({ onChoose(choice) }, enabled = !loading, shape = MaterialTheme.shapes.small) { Text(listOf(choice.modId, choice.loader, choice.module).filter { it.isNotEmpty() && it != "unknown" }.joinToString(" · ")) } }
+                }
+            }
+            report.checks?.let { ParityCheckList(it) }
             if (report.gitDirty == true) {
                 Spacer(Modifier.height(PALLayout.small))
                 Text(stringResource(R.string.mc_parity_dirty_git), style = MaterialTheme.typography.bodySmall, color = palette.amber)
@@ -976,18 +968,17 @@ private fun ParityCard(
             Spacer(Modifier.height(PALLayout.small))
             ArtifactListSection(stringResource(R.string.mc_parity_installed), report.installedArtifacts)
 
-            if (report.auxiliaryArtifacts.isNotEmpty() || report.strayModJars.isNotEmpty()) {
+            if (report.auxiliaryArtifacts.isNotEmpty() || report.strayModJars.isNotEmpty() || report.otherArtifacts.isNotEmpty()) {
                 TextButton(onClick = onToggleAux) {
                     Text(
-                        "${if (showAuxAndStrays) "Hide" else "Show"} " +
-                            "${stringResource(R.string.mc_parity_auxiliary)} (${report.auxiliaryArtifacts.size}) & " +
-                            "${stringResource(R.string.mc_parity_strays)} (${report.strayModJars.size})",
+                        stringResource(if (showAuxAndStrays) R.string.mc_parity_hide_others else R.string.mc_parity_show_others, report.auxiliaryArtifacts.size + report.otherArtifacts.size, report.strayModJars.size),
                     )
                 }
                 if (showAuxAndStrays) {
                     if (report.auxiliaryArtifacts.isNotEmpty()) {
                         ArtifactListSection(stringResource(R.string.mc_parity_auxiliary), report.auxiliaryArtifacts)
                     }
+                    if (report.otherArtifacts.isNotEmpty()) ArtifactListSection(stringResource(R.string.mc_parity_other), report.otherArtifacts)
                     if (report.strayModJars.isNotEmpty()) {
                         Spacer(Modifier.height(PALLayout.tight))
                         Text(stringResource(R.string.mc_parity_strays), style = MaterialTheme.typography.labelMedium, color = palette.amber)
@@ -1029,11 +1020,34 @@ private fun ParityCard(
                 Spacer(Modifier.height(4.dp))
                 Text("Note: $note", style = MaterialTheme.typography.bodySmall, color = palette.muted)
             }
+            OmittedEntries(report.reportId, report.omissions, loadPage)
             if (canAttach) {
                 Spacer(Modifier.height(PALLayout.groupGap))
-                OutlinedButton(onClick = { onAttach(report) }, shape = MaterialTheme.shapes.small) {
+                OutlinedButton(onClick = { onAttach(report) }, enabled = current && report.reportId != null, shape = MaterialTheme.shapes.small) {
                     Text(stringResource(R.string.mc_attach_evidence))
                 }
+            }
+        }
+    }
+}
+
+/** Four separate answers: an installed file can match the build while the build no longer matches the source. */
+@Composable
+private fun ParityCheckList(checks: ParityChecks) {
+    val palette = LocalPmcPalette.current
+    Spacer(Modifier.height(PALLayout.small))
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(
+            R.string.mc_check_installed to checks.installedMatchesBuild, R.string.mc_check_source to checks.buildMatchesSource,
+            R.string.mc_check_tested to checks.testedHashMatches, R.string.mc_check_loaded to checks.launchLoaded,
+        ).filter { (_, check) -> check.result != "not_applicable" }.forEach { (label, check) ->
+            Column {
+                Text(
+                    stringResource(label) + ": " + stringResource(when (check.result) { "yes" -> R.string.mc_result_yes; "no" -> R.string.mc_result_no; else -> R.string.mc_result_unknown }),
+                    style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium,
+                    color = when (check.result) { "yes" -> palette.success; "no" -> palette.danger; else -> palette.amber },
+                )
+                if (check.reason.isNotEmpty()) Text(check.reason, style = MaterialTheme.typography.labelSmall, color = palette.muted)
             }
         }
     }
@@ -1044,7 +1058,7 @@ private fun ArtifactListSection(title: String, artifacts: List<ParityArtifact>) 
     val palette = LocalPmcPalette.current
     Text("$title (${artifacts.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
     if (artifacts.isEmpty()) {
-        Text("None found.", style = MaterialTheme.typography.bodySmall, color = palette.faint)
+        Text(stringResource(R.string.mc_none_found), style = MaterialTheme.typography.bodySmall, color = palette.faint)
         return
     }
     SelectionContainer {
@@ -1065,6 +1079,7 @@ private fun ArtifactListSection(title: String, artifacts: List<ParityArtifact>) 
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.faint,
                     )
+                    (art.excluded ?: art.hashState?.takeIf { it != "fresh" }?.let { stringResource(R.string.mc_hash_not_fresh) })?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = palette.amber) }
                     if (art.staleSidecar == true) {
                         Text(
                             "${stringResource(R.string.mc_parity_stale_sidecar)} (expected ${art.sidecarExpectedSha256?.take(12).orEmpty()})",
@@ -1085,13 +1100,15 @@ private fun ResourceResolverCard(
     domain: String,
     onDomainChange: (String) -> Unit,
     activeLink: LinkGrant?,
-    resolution: ResourceResolution?,
-    loading: Boolean,
-    error: String?,
+    query: McQuery<ResourceResolution>,
+    current: Boolean,
     canAttach: Boolean,
     onResolve: () -> Unit,
+    onStop: () -> Unit,
     onAttach: (ResourceResolution) -> Unit,
+    loadPage: suspend (String, String, Int) -> JsonObject,
 ) {
+    val resolution = query.value; val loading = query.busy; val error = query.error
     val palette = LocalPmcPalette.current
     PmcCard {
         Text(
@@ -1102,7 +1119,7 @@ private fun ResourceResolverCard(
         Spacer(Modifier.height(PALLayout.small))
         if (activeLink != null) {
             Text(
-                "Resolving against linked pack: ${activeLink.label.ifBlank { activeLink.targetPath.substringAfterLast('/') }}",
+                stringResource(R.string.mc_against, activeLink.name),
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.muted,
             )
@@ -1113,7 +1130,7 @@ private fun ResourceResolverCard(
             onValueChange = onResourceIdChange,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            label = { Text("Resource ID") },
+            label = { Text(stringResource(R.string.mc_resource_id)) },
             placeholder = { Text(stringResource(R.string.mc_resource_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             trailingIcon = {
                 IconButton(onClick = onResolve, enabled = !loading && resourceId.isNotBlank()) {
@@ -1137,11 +1154,11 @@ private fun ResourceResolverCard(
                 }
             }
             Button(
-                onClick = onResolve,
-                enabled = !loading && resourceId.isNotBlank(),
+                onClick = if (loading) onStop else onResolve,
+                enabled = loading || resourceId.isNotBlank(),
                 shape = MaterialTheme.shapes.small,
             ) {
-                Text(stringResource(R.string.mc_resource_resolve))
+                Text(stringResource(if (loading) R.string.mc_stop else R.string.mc_resource_resolve))
             }
         }
         if (loading) {
@@ -1153,16 +1170,18 @@ private fun ResourceResolverCard(
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         resolution?.let { res ->
+            val verified = res.confidence.startsWith("verified")
             Spacer(Modifier.height(PALLayout.groupGap))
+            if (!current && !loading) StaleNotice()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 PmcBadge(res.domain)
                 PmcBadge(res.semantics)
-                PmcBadge("order: ${res.orderSource}")
+                PmcBadge("order: ${res.orderSource.replace('_', ' ')}")
                 PmcBadge(
-                    text = "confidence: ${res.confidence}",
-                    containerColor = if (res.confidence == "high") palette.selected else palette.warningSurface,
-                    contentColor = if (res.confidence == "high") palette.success else palette.amber,
-                    borderColor = if (res.confidence == "high") palette.success.copy(alpha = 0.6f) else palette.warningBorder,
+                    text = "confidence: ${res.confidence.replace('_', ' ')}",
+                    containerColor = if (verified) palette.selected else palette.warningSurface,
+                    contentColor = if (verified) palette.success else palette.amber,
+                    borderColor = if (verified) palette.success.copy(alpha = 0.6f) else palette.warningBorder,
                 )
             }
             Spacer(Modifier.height(PALLayout.small))
@@ -1182,7 +1201,7 @@ private fun ResourceResolverCard(
                         LayerRowText(winner)
                     }
                 }
-            } else {
+            } else if (res.mergedTagValues == null) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = palette.warningSurface,
@@ -1190,7 +1209,7 @@ private fun ResourceResolverCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        stringResource(R.string.mc_resource_no_winner),
+                        stringResource(if (res.layers.isEmpty()) R.string.mc_resource_absent else R.string.mc_resource_no_winner),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.amber,
                         modifier = Modifier.padding(PALLayout.groupGap),
@@ -1212,7 +1231,7 @@ private fun ResourceResolverCard(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(Modifier.padding(8.dp)) {
-                                    Text("#${idx + 1} · ${layer.sourceKind}", style = MaterialTheme.typography.labelSmall, color = palette.muted)
+                                    Text(listOfNotNull("#${idx + 1}", layer.sourceKind.replace('_', ' '), layer.state?.replace('_', ' ')).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.muted)
                                     LayerRowText(layer)
                                 }
                             }
@@ -1237,12 +1256,12 @@ private fun ResourceResolverCard(
             if (res.programmaticHooks.isNotEmpty()) {
                 Spacer(Modifier.height(PALLayout.groupGap))
                 Text(stringResource(R.string.mc_resource_hooks), style = MaterialTheme.typography.labelLarge, color = palette.amber, fontWeight = FontWeight.SemiBold)
-                res.programmaticHooks.forEach { hook ->
+                res.programmaticHooks.sortedByDescending { it.relevant }.forEach { hook ->
                     Text(
                         "• [${hook.kind}] ${hook.file}:${hook.line}\n  ${hook.snippet}",
                         fontFamily = PmcMonoFont,
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.amber,
+                        color = if (hook.relevant) palette.amber else palette.muted,
                     )
                 }
             }
@@ -1259,9 +1278,10 @@ private fun ResourceResolverCard(
                 Spacer(Modifier.height(4.dp))
                 Text("Note: $note", style = MaterialTheme.typography.bodySmall, color = palette.muted)
             }
+            OmittedEntries(res.reportId, res.omissions, loadPage)
             if (canAttach) {
                 Spacer(Modifier.height(PALLayout.groupGap))
-                OutlinedButton(onClick = { onAttach(res) }, shape = MaterialTheme.shapes.small) {
+                OutlinedButton(onClick = { onAttach(res) }, enabled = current && res.reportId != null, shape = MaterialTheme.shapes.small) {
                     Text(stringResource(R.string.mc_attach_evidence))
                 }
             }
@@ -1275,14 +1295,15 @@ private fun LayerRowText(layer: ResourceLayerEntry) {
     Text(layer.sourceName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
     Text(
         "sha256:${layer.sha256.take(14)} · ${byteSize(layer.size)}" +
-            (layer.enabled?.let { if (it) " · enabled" else " · disabled" }.orEmpty()) +
+            (layer.enabled?.takeIf { layer.state == null }?.let { if (it) " · enabled" else " · disabled" }.orEmpty()) +
             (if (layer.replace == true) " · replace=true" else "") +
             (layer.packFormat?.let { " · format $it" }.orEmpty()),
         fontFamily = PmcMonoFont,
         style = MaterialTheme.typography.labelSmall,
         color = palette.faint,
     )
-    layer.syntaxNote?.let { note ->
+    layer.basis?.takeIf(String::isNotEmpty)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = palette.muted) }
+    listOfNotNull(layer.problem, layer.syntaxNote).distinct().forEach { note ->
         Text(note, style = MaterialTheme.typography.labelSmall, color = palette.amber)
     }
 }
@@ -1306,7 +1327,8 @@ private fun IndexAndProfileCard(
             "Worker: ${if (status.workerRunning) "active" else "idle"} · " +
                 "Links: ${status.linkCount} · " +
                 "Cached JARs: ${status.cachedJars} · " +
-                "Index: ${byteSize(status.indexBytes)}",
+                "Index: ${byteSize(status.indexBytes)}" +
+                (status.builds?.let { " · Builds: ${it.receipts}, ${byteSize(it.bytes)}" }.orEmpty()),
             style = MaterialTheme.typography.bodySmall,
             color = palette.muted,
         )
@@ -1329,29 +1351,36 @@ private fun MinecraftLinkPicker(
     repository: PALRepository,
     startPath: String?,
     onDismiss: () -> Unit,
-    onChoose: (targetPath: String, label: String, allowCloud: Boolean) -> Unit,
+    sessionId: String?,
+    defaults: Boolean,
+    onChoose: (targetPath: String, label: String, sharing: LinkSharing) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var listing by remember { mutableStateOf<JsonObject?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var label by rememberSaveable { mutableStateOf("") }
-    var allowCloud by rememberSaveable { mutableStateOf(false) }
+    var sharing by rememberSaveable { mutableStateOf(LinkSharing.LOCAL) }
+    var phones by remember { mutableStateOf("") }
 
     fun browse(path: String?) = scope.launch {
         ownerCall {
             repository.read("workbench.browse", buildJsonObject { path?.let { put("path", it) } }) as JsonObject
         }.onSuccess { listing = it; error = null }.onFailure { error = it.message }
     }
-    LaunchedEffect(Unit) { browse(startPath) }
+    LaunchedEffect(Unit) {
+        browse(startPath)
+        // The desktop proposes the narrowest place that still lets this conversation's own model read the pack.
+        if (defaults) runCatching { repository.mcLinkDefaults(sessionId) }.getOrNull()?.let { sharing = LinkSharing.of(it.policy); phones = it.phones }
+    }
 
     Column(Modifier.fillMaxSize().padding(PALLayout.gutter), verticalArrangement = Arrangement.spacedBy(PALLayout.small)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_cancel)) }
-            Text("Link Minecraft Pack or Instance (Read-Only)", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.mc_link_title), style = MaterialTheme.typography.titleMedium)
         }
         val current = listing
         Text(
-            current?.str("path") ?: "Loading desktop folders…",
+            current?.str("path") ?: stringResource(R.string.mc_loading_folders),
             fontFamily = PmcMonoFont,
             style = MaterialTheme.typography.bodySmall,
             color = LocalPmcPalette.current.muted,
@@ -1366,20 +1395,23 @@ private fun MinecraftLinkPicker(
             onValueChange = { label = it.take(80) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            label = { Text("Label (optional)") },
+            label = { Text(stringResource(R.string.mc_link_label)) },
         )
-        LabeledCheck(stringResource(R.string.mc_link_cloud_allowed), allowCloud) { allowCloud = it }
+        SharingChoice(sharing) { sharing = it }
+        if (phones.isNotEmpty()) Text(phones, style = MaterialTheme.typography.bodySmall, color = LocalPmcPalette.current.muted)
         Button(
-            onClick = { current?.str("path")?.let { onChoose(it, label, allowCloud) } },
+            onClick = { current?.str("path")?.let { onChoose(it, label, sharing) } },
             enabled = current != null,
             modifier = Modifier.fillMaxWidth().heightIn(min = PALLayout.target),
-        ) { Text("Pin this folder (read-only)") }
+        ) { Text(stringResource(R.string.mc_link_folder)) }
         LazyColumn(Modifier.weight(1f)) {
-            items(current?.list("items").orEmpty().filter { it.str("kind") == "folder" }, key = { it.str("path").orEmpty() }) { item ->
+            items(current?.list("items").orEmpty().filter { it.str("kind") == "folder" || it.str("kind") == "file" && isPackArchive(it.str("name").orEmpty()) }, key = { it.str("path").orEmpty() }) { item ->
+                val folder = item.str("kind") == "folder"; val path = item.str("path").orEmpty()
                 ListItem(
                     headlineContent = { Text(item.str("name").orEmpty()) },
-                    leadingContent = { Icon(Icons.AutoMirrored.Filled.List, null) },
-                    modifier = Modifier.clickable { browse(item.str("path")) },
+                    supportingContent = if (folder) null else { { Text(stringResource(R.string.mc_link_archive)) } },
+                    leadingContent = { Icon(if (folder) Icons.AutoMirrored.Filled.List else Icons.Default.Add, null) },
+                    modifier = Modifier.clickable { if (folder) browse(path) else onChoose(path, label, sharing) },
                 )
             }
         }
@@ -1387,98 +1419,102 @@ private fun MinecraftLinkPicker(
 }
 
 @Composable
-private fun MinecraftProfileDialog(
-    repository: PALRepository,
-    activity: FragmentActivity,
-    onDismiss: () -> Unit,
-    onSaved: () -> Unit,
-    onError: (String) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(true) }
+private fun MinecraftProfileDialog(repository: PALRepository, activity: FragmentActivity, patch: Boolean, onDismiss: () -> Unit, onSaved: () -> Unit) {
+    val scope = rememberCoroutineScope(); val palette = LocalPmcPalette.current; val title = stringResource(R.string.mc_save_profile)
+    var loaded by remember { mutableStateOf<MinecraftProfileResponse?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
-    var label by remember { mutableStateOf("") }
-    var defaultMc by remember { mutableStateOf("") }
-    var defaultLoader by remember { mutableStateOf("") }
-    var defaultPack by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
-    var readOnlyGuard by remember { mutableStateOf(true) }
-    var profilePath by remember { mutableStateOf("") }
-
-    LaunchedEffect(Unit) {
+    var attempt by remember { mutableIntStateOf(0) }
+    var recover by remember { mutableStateOf("previous") }
+    var before by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var fields by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(attempt) {
+        error = null
         ownerCall { repository.mcProfileGet() }.onSuccess { res ->
-            profilePath = res.path
-            val p = res.profile
-            if (p != null) {
-                label = p.label.orEmpty()
-                defaultMc = p.defaultMcVersion.orEmpty()
-                defaultLoader = p.defaultLoader.orEmpty()
-                defaultPack = p.defaultPackRoot.orEmpty()
-                notes = p.notes.orEmpty()
-                readOnlyGuard = p.thirdPartyReadOnlyGuard != false
-            }
-        }.onFailure { onError(it.message ?: "Could not load modding profile.") }
-        loading = false
+            before = profileFields(res); fields = before; loaded = res; if (!res.previousAvailable) recover = "replace"
+        }.onFailure { loaded = null; error = it.message }
     }
-
+    // Only what was edited is sent, so a field this screen does not show is never written back from an old copy.
+    val (changed, cleared) = profileChanges(before, fields)
+    fun save(profile: MinecraftProfileResponse) {
+        saving = true
+        scope.launch {
+            ownerCall {
+                if (patch) signed(activity, repository, "owner.mc.profile.patch", buildJsonObject {
+                    if (changed.isNotEmpty()) put("set", buildJsonObject { changed.forEach { (key, value) -> put(key, if (key == PROFILE_GUARD) JsonPrimitive(value == "true") else JsonPrimitive(value)) } })
+                    if (cleared.isNotEmpty()) put("clear", JsonArray(cleared.map(::JsonPrimitive)))
+                    put("expectedRevision", profile.revision.orEmpty())
+                    if (profile.unreadable) put("recover", recover)
+                }, title)
+                else signed(activity, repository, "owner.mc.profile.save", buildJsonObject {
+                    val kept = profile.profile?.let { WireCodec.json.encodeToJsonElement(dev.otectus.pmc.mobile.protocol.MinecraftProfile.serializer(), it) as JsonObject }.orEmpty().filterValues { it != kotlinx.serialization.json.JsonNull }
+                    put("profile", JsonObject(kept - cleared.toSet() + changed.mapValues { (key, value) -> if (key == PROFILE_GUARD) JsonPrimitive(value == "true") else JsonPrimitive(value) } + ("schema" to JsonPrimitive(1))))
+                }, title)
+            }.onSuccess { onSaved() }.onFailure { error = it.message }
+            saving = false
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.mc_edit_profile)) },
         text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(PALLayout.small),
-            ) {
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (profilePath.isNotBlank()) {
-                    Text(profilePath, fontFamily = PmcMonoFont, style = MaterialTheme.typography.labelSmall, color = LocalPmcPalette.current.faint)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(PALLayout.small)) {
+                val profile = loaded
+                if (profile == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error); TextButton({ attempt++ }) { Text(stringResource(R.string.mc_profile_reload)) } }
+                if (profile != null) {
+                    if (profile.path.isNotBlank()) Text(profile.path, fontFamily = PmcMonoFont, style = MaterialTheme.typography.labelSmall, color = palette.faint)
+                    profile.warning?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.amber) }
+                    if (profile.unreadable) ChoiceField(stringResource(R.string.mc_profile_recover), listOfNotNull(if (profile.previousAvailable) "previous" to stringResource(R.string.mc_profile_recover_previous) else null, "replace" to stringResource(R.string.mc_profile_recover_replace)), recover) { recover = it }
+                    listOf("label" to R.string.mc_profile_label, "defaultMcVersion" to R.string.mc_profile_mc, "defaultPackRoot" to R.string.mc_profile_pack, "notes" to R.string.mc_profile_notes).forEach { (key, label) ->
+                        OutlinedTextField(fields[key].orEmpty(), { fields = fields + (key to it) }, Modifier.fillMaxWidth(), singleLine = key != "notes", minLines = if (key == "notes") 2 else 1, maxLines = if (key == "notes") 4 else 1, label = { Text(stringResource(label)) })
+                    }
+                    ChoiceField(stringResource(R.string.mc_profile_loader), listOf("" to stringResource(R.string.mc_not_used)) + listOf("forge", "neoforge", "fabric", "quilt").map { it to it }, fields["defaultLoader"].orEmpty()) { fields = fields + ("defaultLoader" to it) }
+                    LabeledCheck(stringResource(R.string.mc_profile_guard), fields[PROFILE_GUARD] == "true") { fields = fields + (PROFILE_GUARD to it.toString()) }
                 }
-                OutlinedTextField(label, { label = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Profile label") })
-                OutlinedTextField(defaultMc, { defaultMc = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Default MC version (e.g. 1.21.1)") })
-                OutlinedTextField(defaultLoader, { defaultLoader = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Default loader (e.g. neoforge)") })
-                OutlinedTextField(defaultPack, { defaultPack = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Default pack root path") })
-                OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, label = { Text("Notes") })
-                LabeledCheck("Keep third-party JARs read-only", readOnlyGuard) { readOnlyGuard = it }
             }
         },
         confirmButton = {
-            Button(
-                enabled = !loading && !saving,
-                onClick = {
-                    saving = true
-                    scope.launch {
-                        val profileObj = buildJsonObject {
-                            put("schema", 1)
-                            label.trim().takeIf { it.isNotEmpty() }?.let { put("label", it) }
-                            defaultMc.trim().takeIf { it.isNotEmpty() }?.let { put("defaultMcVersion", it) }
-                            defaultLoader.trim().takeIf { it.isNotEmpty() }?.let { put("defaultLoader", it) }
-                            defaultPack.trim().takeIf { it.isNotEmpty() }?.let { put("defaultPackRoot", it) }
-                            notes.trim().takeIf { it.isNotEmpty() }?.let { put("notes", it) }
-                            put("thirdPartyReadOnlyGuard", readOnlyGuard)
-                        }
-                        ownerCall {
-                            signed(
-                                activity,
-                                repository,
-                                "owner.mc.profile.save",
-                                buildJsonObject { put("profile", profileObj) },
-                                "Save Minecraft modding profile",
-                            )
-                        }.onSuccess { onSaved() }
-                            .onFailure { onError(it.message ?: "Could not save profile.") }
-                        saving = false
-                    }
-                },
-            ) { Text(stringResource(R.string.mc_save_profile)) }
+            val profile = loaded
+            Button({ if (profile != null) save(profile) }, enabled = profile != null && !saving && (changed.isNotEmpty() || cleared.isNotEmpty() || profile.unreadable)) { Text(title) }
         },
         dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
+private const val PROFILE_GUARD = "thirdPartyReadOnlyGuard"
+private fun profileFields(response: MinecraftProfileResponse): Map<String, String> = response.profile.let { profile ->
+    mapOf(
+        "label" to profile?.label, "defaultMcVersion" to profile?.defaultMcVersion, "defaultLoader" to profile?.defaultLoader, "defaultPackRoot" to profile?.defaultPackRoot,
+        "notes" to profile?.notes, PROFILE_GUARD to (profile?.thirdPartyReadOnlyGuard != false).toString(),
+    ).mapValues { it.value.orEmpty() }
+}
 
+private fun policyJson(sharing: LinkSharing) = buildJsonObject { put("remote", sharing.policy.remote); put("cloud", sharing.policy.cloud) }
+private fun isPackArchive(name: String) = name.substringAfterLast('.').lowercase() in setOf("zip", "jar", "mrpack")
+private fun linkStatus(status: String?): Int = when (status) {
+    "available" -> R.string.mc_link_available
+    "missing" -> R.string.mc_link_missing
+    "replaced" -> R.string.mc_link_replaced
+    "relink" -> R.string.mc_link_relink
+    else -> R.string.mc_link_unknown
+}
+private fun parityVerdict(verdict: String): Int = when (verdict) {
+    "exact_match" -> R.string.mc_verdict_exact
+    "exact_match_renamed" -> R.string.mc_verdict_renamed
+    "older_build_installed" -> R.string.mc_verdict_older
+    "same_name_sha_mismatch" -> R.string.mc_verdict_differs
+    "version_mismatch" -> R.string.mc_verdict_version
+    "not_installed" -> R.string.mc_verdict_missing
+    "duplicate_mod_id" -> R.string.mc_verdict_duplicate
+    "unbuilt" -> R.string.mc_verdict_unbuilt
+    "mismatch_and_unbuilt_source" -> R.string.mc_verdict_stale
+    "selection_required" -> R.string.mc_verdict_choose
+    else -> R.string.mc_verdict_unknown
+}
 private fun formatKind(kind: String): String = when (kind) {
-    "mod_project" -> "Mod Project"
-    "modpack" -> "Modpack"
-    "instance" -> "MC Instance"
+    "mod_repo" -> "Mod Project"
+    "modpack_instance" -> "MC Instance"
+    "pack_archive" -> "Pack Archive"
     "resource_pack" -> "Resource Pack"
     "data_pack" -> "Data Pack"
     "general_folder" -> "General Folder"
@@ -1487,6 +1523,6 @@ private fun formatKind(kind: String): String = when (kind) {
 
 private fun verdictColors(verdict: String, palette: PmcPalette): Triple<Color, Color, Color> = when (verdict) {
     "exact_match", "exact_match_renamed" -> Triple(palette.selected, palette.success, palette.success)
-    "unbuilt", "not_installed" -> Triple(palette.warningSurface, palette.warningBorder, palette.amber)
+    "unbuilt", "not_installed", "selection_required" -> Triple(palette.warningSurface, palette.warningBorder, palette.amber)
     else -> Triple(palette.dangerSurface, palette.dangerBorder, palette.danger)
 }

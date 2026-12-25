@@ -20,9 +20,10 @@ It installs side-by-side alongside stock PAL Mobile without conflicts:
 - **Dedicated `Minecraft` navigation tab (`Chats · Inbox · Minecraft · Work · Settings`)** powered by offline deterministic `minecraft.v1` broker RPCs (no AI model, network, or Gradle execution required):
   - **Target Identity (`mc.detect`)**: inspects loader, MC version, Java version, pack format, Mod IDs, subprojects, optional dependencies, and structural markers.
   - **Read-only `(dev, ino)`-pinned Linked Packs (`mc.links.list` + `owner.mc.links.*`)**: link CurseForge/Prism/modpack instances read-only from the phone, toggle per-link Cloud/Hosted provider policy, and remove links with cache invalidation.
-  - **Cryptographic SHA-256 Build Parity (`mc.parity`)**: compares built mod JARs against installed pack JARs, highlights dirty git working trees, stale `.sha256` sidecars, stray JARs, and `logs/latest.log` correlation.
+  - **Cryptographic SHA-256 Build Parity (`mc.parity`)**: compares built mod JARs against installed pack JARs, says which build is installed, whether its class files contain what the source tree holds, dirty git working trees, stale `.sha256` sidecars, stray JARs, and `logs/latest.log` correlation.
   - **Effective Resource & Data Layer Resolver (`mc.resolveResource`)**: computes winning layers, merged tag values, JSON5 syntax notes, pack-format warnings, and programmatic runtime hooks.
-  - **Fenced `<pal_mc_evidence>` Chat Attachment**: attaches verified parity or resource resolution JSON directly into a conversation draft.
+  - **Evidence by reference (`mc.evidence.attach`)**: attaches a report, or chosen findings of it, to a conversation. The phone sends the report’s ID, never its text; the desktop keeps the result, labels it as evidence and applies the project’s sharing choice before a model sees it.
+  - **Every other read-only check (`mc.catalog`, `mc.run`, `mc.page`, `mc.cancel`)**: the same catalog as the desktop, with its forms, reports and cancellation.
   - **Index & Modding Profile**: view worker/JAR index statistics, purge the JAR index (`owner.mc.invalidate`), and edit the global modding profile (`owner.mc.profile.save`).
 - **Full PAL for Minecraft Theme System (`Settings → Themes & Appearance`)**:
   - All **10 desktop palettes** ported from `qml/Appearance.js`: **Deepslate** (default), **Original** (beveled `#C6C6C6` stone inventory cards, sharp `0dp` corners, dusk landscape header, pixel headings), **Stoneborn**, **Overworld**, **Nether**, **End**, **Copper**, **Parchment** (light), **Classic**, and **Minimal**.

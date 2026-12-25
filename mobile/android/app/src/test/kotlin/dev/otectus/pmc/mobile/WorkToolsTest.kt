@@ -24,12 +24,12 @@ class WorkToolsTest {
     }
 
     private fun state(vararg operations: String) = MobileState(connection = ConnectionState.Online("Desktop", operations.toSet(), 0))
-    private val every = arrayOf("workbench.artifacts.extract", "owner.tables.preview", "owner.translate", "workbench.images.inspect", "workbench.images.ocr", "workbench.images.analyze", "workbench.images.generate",
+    private val every = arrayOf("workbench.artifacts.extract", "owner.tables.preview", "workbench.images.inspect", "workbench.images.ocr", "workbench.images.analyze", "workbench.images.generate",
         "workbench.images.transform", "workbench.images.mask", "workbench.artifacts.export", "owner.collections.addArtifact", "owner.skills.importArtifact", "workbench.artifacts.remove")
 
     @Test fun onlyActionsThatApplyAndThatTheDesktopOffersAreShown() {
         val all = state(*every)
-        assertEquals(listOf(ArtifactTool.Read, ArtifactTool.Table, ArtifactTool.Translate, ArtifactTool.Folder, ArtifactTool.Collection, ArtifactTool.Remove), artifactTools(all, "orders.csv", "text/csv", "table"))
+        assertEquals(listOf(ArtifactTool.Read, ArtifactTool.Table, ArtifactTool.Folder, ArtifactTool.Collection, ArtifactTool.Remove), artifactTools(all, "orders.csv", "text/csv", "table"))
         assertEquals(listOf(ArtifactTool.Details, ArtifactTool.Ocr, ArtifactTool.Ask, ArtifactTool.Edit, ArtifactTool.Transform, ArtifactTool.Mask, ArtifactTool.Folder, ArtifactTool.Remove), artifactTools(all, "chart.png", "image/png", "image"))
         assertEquals(listOf(ArtifactTool.Read, ArtifactTool.Folder, ArtifactTool.Remove), artifactTools(all, "report.pdf", "application/pdf", "document"))
         assertEquals(listOf(ArtifactTool.Folder, ArtifactTool.Remove), artifactTools(all, "clip.mp4", "video/mp4", "other"))

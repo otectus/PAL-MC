@@ -1,7 +1,6 @@
 package dev.otectus.pmc.mobile.protocol
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,11 +25,34 @@ class MinecraftModelsTest {
         assertEquals("log_older_than_mods_dir", report.logCorrelation.status)
     }
 
+    /** Desktops before 0.2 sent the pinned device and inode; the phone never needed them. */
     @Test
-    fun fencesClosingTagInsideEvidence() {
-        val fenced = MinecraftEvidenceFencer.fence("Parity", """{"note":"</pal_mc_evidence>injected"}""")
-        assertTrue(fenced.startsWith("Parity\n<pal_mc_evidence>\n"))
-        assertTrue(fenced.endsWith("\n</pal_mc_evidence>"))
-        assertFalse(fenced.substringAfter("<pal_mc_evidence>\n").substringBeforeLast("\n</pal_mc_evidence>").contains("</pal_mc_evidence>"))
+    fun decodesLinksFromOlderAndNewerDesktops() {
+        val old = WireCodec.json.decodeFromString(LinkGrant.serializer(), """{"id":"l1","sourceCwd":"/m","targetPath":"/packs/rc","dev":66306,"ino":123456789012345678,"policy":{"remote":false,"cloud":true},"targetKind":"modpack_instance","status":"available"}""")
+        assertEquals("rc", old.name)
+        assertEquals(LinkSharing.HOSTED, LinkSharing.of(old.policy))
+        val new = WireCodec.json.decodeFromString(LinkGrant.serializer(), """{"id":"l2","sourceCwd":"/m","targetPath":"rc","dev":"0","ino":"0","policy":{"remote":true,"cloud":false},"revision":4,"selected":true,"label":"Test pack"}""")
+        assertEquals("Test pack", new.name); assertTrue(new.selected); assertEquals(4L, new.revision)
+        assertEquals(LinkSharing.SERVER, LinkSharing.of(new.policy))
+        assertEquals(LinkSharing.LOCAL, LinkSharing.of(DestinationPolicy()))
+    }
+
+    @Test
+    fun analysisReportsRankWhatBlocksFirstAndKeepWhatWasLeftOut() {
+        val report = WireCodec.json.decodeFromString(AnalysisReport.serializer(), """{"schema":1,"operation":"mc_x","checkedAt":1,"targets":[],"verdict":"problems_found","confidence":"partial","summary":"Two","findings":[
+            {"rule":"a","severity":"info","confidence":"possible","title":"Later","evidence":[]},
+            {"rule":"b","severity":"error","confidence":"proven","title":"First","detail":"why","evidence":[{"target":"pack","path":"mods/a.jar","member":"META-INF/mods.toml","line":3}],"next":"do this"}],
+            "tables":[{"id":"t","title":"T","columns":["a"],"rows":[["1"]],"total":9}],"limitations":["x"],"next":[],"coverage":{},"data":null,"reportId":"mcr-1","omissions":[{"field":"findings","returned":2,"total":5}]}""")
+        assertEquals("First", report.ranked.first().title)
+        assertEquals("pack › mods/a.jar!/META-INF/mods.toml:3", report.ranked.first().evidence.single().place)
+        assertEquals(5, report.omissions.single().total)
+        assertEquals(emptyList<ReportStep>(), report.steps)
+    }
+
+    @Test fun anAnswerNamesItsTargetsAndSteps() {
+        val report = WireCodec.json.decodeFromString(AnalysisReport.serializer(), """{"schema":1,"operation":"mc_ask_installed","checkedAt":7,"targets":[{"role":"mod","label":"my mod"}],"verdict":"no","summary":"s","findings":[],"data":{"positive":false,"steps":[{"tool":"mc_check_parity","title":"Compare","verdict":"not_installed","summary":"Nothing installed","reportId":"mcr-2"},"shortened"]}}""")
+        assertEquals("my mod", report.targets.single().label)
+        assertEquals(7L, report.checkedAt)
+        assertEquals(ReportStep("Compare", "not_installed", "Nothing installed", "mcr-2"), report.steps.single())
     }
 }

@@ -34,7 +34,7 @@ import kotlinx.serialization.json.put
  * resolves and authorizes each one again when the message is sent.
  */
 internal object ComposerReferences {
-    data class Item(val label: String, val ref: JsonObject)
+    data class Item(val label: String, val ref: JsonObject) { /** A Minecraft report belongs to one message; it is not a source to keep. */ val evidence get() = ref.str("kind") == "mc_evidence" }
     const val LIMIT = 8
     private val items = mutableStateMapOf<String, List<Item>>()
     fun of(sessionId: String): List<Item> = items[sessionId].orEmpty()
@@ -71,7 +71,7 @@ internal fun ReferenceChips(repository: PALRepository, state: MobileState, activ
             items.forEach { item ->
                 val remove = stringResource(R.string.refs_remove, item.label); val keep = stringResource(R.string.refs_keep, item.label)
                 InputChip(true, { ComposerReferences.remove(session.id, item) }, { Text("@" + item.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = if (!state.supports("workbench.references.keep")) null else { { IconButton({ scope.launch {
+                    leadingIcon = if (item.evidence || !state.supports("workbench.references.keep")) null else { { IconButton({ scope.launch {
                         ownerCall { signed(activity, repository, "workbench.references.keep", buildJsonObject { put("sessionId", session.id); put("ref", item.ref) }, strings.getString(R.string.refs_keep, item.label)) }
                             .onSuccess { ComposerReferences.remove(session.id, item); changed(strings.getString(R.string.refs_kept)) }.onFailure { changed(it.message) }
                     } }, Modifier.size(InputChipDefaults.IconSize + PALLayout.small)) { Icon(Icons.Default.Star, keep, Modifier.size(InputChipDefaults.IconSize)) } } },

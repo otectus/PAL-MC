@@ -1127,7 +1127,8 @@ internal fun ChatScreen(
     fun send() {
         if (takeoverNeeded && acknowledged == null) { takeoverOpen = true; return }
         val sentText = draft; val sentAttachments = attachments.map { it.id }.toSet(); val searchThisTurn = webSearch; val families = acknowledged
-        val references = if (referencesOffered(state, session)) ComposerReferences.of(session.id) else emptyList()
+        // Minecraft evidence was chosen on its own screen, which offers it wherever this phone may send a message.
+        val references = ComposerReferences.of(session.id).filter { it.evidence || referencesOffered(state, session) }
         if (sending || !canCompose || draft.isBlank() || storedDraft.conflict) return
         sending = true; failedSend = false; error = null
         scope.launch {
@@ -1388,7 +1389,7 @@ internal fun ChatScreen(
                         )
                     } }
                 }
-                if (referencesOffered(state, session)) ReferenceChips(repository, state, activity, session, draft) { error = it }
+                if (session.mode == "managed") ReferenceChips(repository, state, activity, session, draft) { error = it }
                 sendHint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = PALLayout.gutter).semantics { liveRegion = LiveRegionMode.Polite }) }
                 // F11: a linked conversation continues in its terminal on the desktop; this brings that window forward there.

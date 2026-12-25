@@ -826,13 +826,13 @@ class PALRepository(context: Context) {
     /** [request] for a result shown on a screen: refused with [StaleResultException] when its fence no longer holds. */
     suspend fun read(method: String, params: JsonObject): JsonElement =
         commitGate.settled(if (method in ASKED_ONCE) 1 else READ_ATTEMPTS, ::fence, { authorityFenceCurrent(it) }) { request(method, params) }
-    suspend fun request(method: String, params: JsonObject): JsonElement {
+    suspend fun request(method: String, params: JsonObject, timeoutMs: Long = REQUEST_TIMEOUT_MS): JsonElement {
         check(!pairingTransition && _state.value.stagedPairing == null) { "Finish or cancel pairing confirmation first" }
         require(_state.value.supports(method)) { "The desktop isn't connected or doesn't offer this right now." }
         val id = UUID.randomUUID().toString(); val deferred = CompletableDeferred<WireResponse>(); pendingResponses[id] = deferred
         if (socket?.send(WireCodec.encode(WireRequest(id = id, method = method, params = params))) != true) { pendingResponses.remove(id); error("The desktop is unreachable") }
         // withTimeoutOrNull: a deadline is reported as a failure, never as a cancellation of the caller.
-        val response = try { withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() } } finally { pendingResponses.remove(id) } ?: throw RequestTimeoutException()
+        val response = try { withTimeoutOrNull(timeoutMs) { deferred.await() } } finally { pendingResponses.remove(id) } ?: throw RequestTimeoutException()
         response.error?.let { throw RemoteRequestException(it.code, it.message) }; return response.result ?: JsonNull
     }
 
@@ -1017,6 +1017,33 @@ class PALRepository(context: Context) {
             domain?.let { put("domain", it) }
             modRoot?.let { put("modRoot", it) }
         }))
+
+    private fun mcScope(sessionId: String?, projectId: String?): JsonObjectBuilder.() -> Unit = { if (sessionId != null) put("sessionId", sessionId) else if (projectId != null) put("projectId", projectId) }
+
+    /** Every operation the desktop's Minecraft tools offer, with the inputs each one takes. */
+    suspend fun mcCatalog(): List<MinecraftOperation> = read("mc.catalog", JsonObject(emptyMap())).jsonArray.map { WireCodec.json.decodeFromJsonElement(MinecraftOperation.serializer(), it) }
+
+    /** Runs one operation. A first look at a large pack takes longer than an ordinary read; [mcCancel] with the same id stops it. */
+    suspend fun mcRun(name: String, args: JsonObject, requestId: String, sessionId: String? = null, projectId: String? = null): JsonObject {
+        val params = buildJsonObject { mcScope(sessionId, projectId)(); put("name", name); put("args", args); put("requestId", requestId) }
+        return commitGate.settled(1, ::fence, { authorityFenceCurrent(it) }) { request("mc.run", params, MINECRAFT_TIMEOUT_MS) }.jsonObject
+    }
+    /** Best effort: a request that already ended has nothing to stop. */
+    suspend fun mcCancel(requestId: String) { if (_state.value.supports("mc.cancel")) runCatching { request("mc.cancel", buildJsonObject { put("requestId", requestId) }, 5_000L) } }
+
+    /** Marks a finding as intended, or takes the mark back. */
+    suspend fun mcPin(reportId: String, fingerprint: String, pinned: Boolean, sessionId: String? = null, projectId: String? = null) {
+        mutate("mc.pin", buildJsonObject { mcScope(sessionId, projectId)(); put("reportId", reportId); put("fingerprint", fingerprint); put("pinned", pinned) })
+    }
+    suspend fun mcPage(reportId: String, field: String, offset: Int, sessionId: String? = null, projectId: String? = null): JsonObject =
+        read("mc.page", buildJsonObject { mcScope(sessionId, projectId)(); put("reportId", reportId); put("field", field); put("offset", offset) }).jsonObject
+
+    /** Has the desktop keep a report for [sessionId], or only the [findings] of it that were chosen; the answer names it for the next message. */
+    suspend fun mcAttach(sessionId: String, reportId: String, findings: List<String> = emptyList()): AttachedEvidence =
+        WireCodec.json.decodeFromJsonElement(AttachedEvidence.serializer(), mutate("mc.evidence.attach", buildJsonObject { put("sessionId", sessionId); put("reportId", reportId); if (findings.isNotEmpty()) put("findings", JsonArray(findings.map(::JsonPrimitive))) }))
+
+    suspend fun mcLinkDefaults(sessionId: String?): LinkDefaults =
+        WireCodec.json.decodeFromJsonElement(LinkDefaults.serializer(), read("mc.links.defaults", buildJsonObject { sessionId?.let { put("sessionId", it) } }))
 
     suspend fun mcProfileGet(): MinecraftProfileResponse =
         WireCodec.json.decodeFromJsonElement(MinecraftProfileResponse.serializer(), read("owner.mc.profile.get", JsonObject(emptyMap())))
@@ -2127,9 +2154,10 @@ class PALRepository(context: Context) {
         /** Requests of 50 summaries per snapshot; more load when asked. */
         const val HYDRATION_BATCHES = 40
         const val REQUEST_TIMEOUT_MS = 30_000L
+        const val MINECRAFT_TIMEOUT_MS = 180_000L
         const val READ_ATTEMPTS = 3
         /** Reads that open, compute or contact something each time: only the person asks for those again. */
-        val ASKED_ONCE = setOf("transfers.download", "workbench.images.ocr", "owner.accounts.test", "owner.collections.search", "sessions.history")
+        val ASKED_ONCE = setOf("transfers.download", "workbench.images.ocr", "owner.collections.search", "sessions.history")
         const val PERSIST_DEBOUNCE_MS = 1_000L
         const val BACKGROUND_GRACE_MS = 30_000L
         /** Within the time Android gives a broadcast, with a margin. */

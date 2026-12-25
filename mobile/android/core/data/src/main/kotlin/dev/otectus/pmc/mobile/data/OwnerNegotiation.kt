@@ -13,11 +13,13 @@ import kotlinx.serialization.json.contentOrNull
 object OwnerNegotiation {
     const val FEATURE = "owner.policy.v1"
     const val MINECRAFT_FEATURE = "minecraft.v1"
+    const val MINECRAFT_ANALYSIS_FEATURE = "minecraft.analysis.v1"
     const val OWNER = "owner"
     /** What PMC Mobile implements: owner policy, Minecraft workspace intelligence, remote Workbench, verified transfers, owner settings, terminals, provider inference and provider bridge. */
     val CLIENT_FEATURES = listOf(
         FEATURE,
         MINECRAFT_FEATURE,
+        MINECRAFT_ANALYSIS_FEATURE,
         "workbench.remote.v1",
         "artifacts.transfer.v1",
         "settings.owner.v1",

@@ -59,11 +59,11 @@ import kotlinx.serialization.json.*
  * the same desktop services as the Workbench, through the same signed actions. Originals are never overwritten.
  */
 internal enum class ArtifactTool(val label: Int) {
-    Read(R.string.tools_read), Table(R.string.tools_table), Translate(R.string.tools_translate), Details(R.string.tools_details), Ocr(R.string.tools_ocr), Ask(R.string.tools_ask),
+    Read(R.string.tools_read), Table(R.string.tools_table), Details(R.string.tools_details), Ocr(R.string.tools_ocr), Ask(R.string.tools_ask),
     Edit(R.string.tools_edit_title), Transform(R.string.tools_transform), Mask(R.string.tools_mask), Folder(R.string.tools_folder), Collection(R.string.tools_collection), Skill(R.string.extras_skill_import), Remove(R.string.tools_remove),
 }
 private val operations = mapOf(
-    ArtifactTool.Read to "workbench.artifacts.extract", ArtifactTool.Table to "owner.tables.preview", ArtifactTool.Translate to "owner.translate", ArtifactTool.Details to "workbench.images.inspect",
+    ArtifactTool.Read to "workbench.artifacts.extract", ArtifactTool.Table to "owner.tables.preview", ArtifactTool.Details to "workbench.images.inspect",
     ArtifactTool.Ocr to "workbench.images.ocr", ArtifactTool.Ask to "workbench.images.analyze", ArtifactTool.Edit to "workbench.images.generate", ArtifactTool.Transform to "workbench.images.transform", ArtifactTool.Mask to "workbench.images.mask",
     ArtifactTool.Folder to "workbench.artifacts.export", ArtifactTool.Collection to "owner.collections.addArtifact", ArtifactTool.Skill to "owner.skills.importArtifact", ArtifactTool.Remove to "workbench.artifacts.remove",
 )
@@ -77,7 +77,7 @@ internal fun artifactTools(state: MobileState, name: String, mime: String, kind:
         state.supports(operations.getValue(tool)) && when (tool) {
             ArtifactTool.Read -> !image && !recording && mime != "application/octet-stream"
             ArtifactTool.Table -> table
-            ArtifactTool.Translate, ArtifactTool.Collection -> textual
+            ArtifactTool.Collection -> textual
             ArtifactTool.Details, ArtifactTool.Ocr, ArtifactTool.Ask, ArtifactTool.Edit, ArtifactTool.Transform, ArtifactTool.Mask -> image
             ArtifactTool.Skill -> mime == "application/zip" || name.endsWith(".zip", ignoreCase = true)
             ArtifactTool.Folder, ArtifactTool.Remove -> true
@@ -181,25 +181,6 @@ internal fun ArtifactToolDialog(tool: ArtifactTool, repository: PALRepository, a
             var table by remember { mutableStateOf<JsonObject?>(null) }
             LaunchedEffect(Unit) { run.start { table = repository.read("owner.tables.preview", ref(sessionId, artifactId, versionId)) as JsonObject } }
             ToolDialog(name, dismiss, busy = run.busy, error = run.error) { table?.let { TableContent(it) } }
-        }
-        ArtifactTool.Translate -> {
-            var language by rememberSaveable { mutableStateOf("") }
-            var glossary by rememberSaveable { mutableStateOf("") }
-            ToolDialog(stringResource(R.string.tools_translate_title, name), dismiss, busy = run.busy, error = run.error, confirm = {
-                Button({ run.start {
-                    val pairs = glossary.lines().mapNotNull { line -> line.split('=', limit = 2).takeIf { it.size == 2 && it[0].isNotBlank() }?.let { buildJsonObject { put("source", it[0].trim()); put("target", it[1].trim()) } } }
-                    val result = repository.mutate("owner.translate", buildJsonObject {
-                        put("sessionId", sessionId); put("targetLanguage", language.trim()); if (pairs.isNotEmpty()) put("glossary", JsonArray(pairs))
-                        put("input", buildJsonObject { put("kind", "artifact"); put("artifactId", artifactId); versionId?.let { put("versionId", it) } })
-                    }) as JsonObject
-                    check(result.str("status") == "completed") { result.str("summary").orEmpty() }
-                    done(result.str("summary").orEmpty())
-                } }, enabled = !run.busy && language.trim().length >= 2) { Text(stringResource(R.string.tools_translate)) }
-            }) {
-                Text(stringResource(R.string.tools_translate_hint), style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(language, { language = it.take(40) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.tools_language)) })
-                OutlinedTextField(glossary, { glossary = it.take(4000) }, Modifier.fillMaxWidth(), minLines = 2, label = { Text(stringResource(R.string.tools_glossary)) })
-            }
         }
         ArtifactTool.Details -> {
             var value by remember { mutableStateOf<JsonObject?>(null) }
@@ -696,6 +677,7 @@ internal fun TrashList(repository: PALRepository, state: MobileState, activity: 
         run.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         items.forEach { item ->
             Text(item.str("path").orEmpty(), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+            when (item.str("state")) { "trashing", "restoring" -> R.string.tools_trash_interrupted; "duplicate" -> R.string.tools_trash_duplicate; else -> null }?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(PALLayout.small)) {
                 TextButton({ run.start {
                     val set = signed(activity, repository, "workbench.changes.undo", buildJsonObject { put("sessionId", sessionId); put("changeSetId", item.str("changeSetId").orEmpty()) }, strings.getString(R.string.tools_restore_action)) as? JsonObject

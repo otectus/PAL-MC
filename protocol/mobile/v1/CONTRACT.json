@@ -234,6 +234,7 @@
       "owner.mc.links.add",
       "owner.mc.links.remove",
       "owner.mc.links.setPolicy",
+      "owner.mc.profile.patch",
       "owner.mc.profile.save",
       "owner.models.delete",
       "owner.models.pull",
@@ -3451,11 +3452,15 @@
       "params": {},
       "result": {
         "enabled": "boolean",
+        "autoDetect": "boolean",
         "workerRunning": "boolean",
-        "linkCount": "int",
-        "cachedJars": "int",
-        "indexBytes": "int",
-        "indexPath": "string (owner only)"
+        "running": "int (owner only)",
+        "linkCount": "int (this phone’s projects, unless owner)",
+        "cachedJars": "int (0 unless owner)",
+        "indexBytes": "int (0 unless owner)",
+        "builds": "{bytes:int,receipts:int} recorded builds and PAL's Gradle files (owner only)",
+        "indexPath": "string (owner only)",
+        "cleanup": "{pending:int,problem:string} (owner only)"
       }
     },
     "mc.detect": {
@@ -3466,7 +3471,7 @@
         "projectId": "uuid (optional)",
         "path": "absPath (optional; owner or granted project)"
       },
-      "result": "TargetIdentity v1"
+      "result": "TargetIdentity v2 view, bounded like mc.parity"
     },
     "mc.links.list": {
       "role": "observer|limited|owner",
@@ -3476,7 +3481,7 @@
         "projectId": "uuid (optional)",
         "sourceCwd": "absPath (optional)"
       },
-      "result": "LinkGrant[]"
+      "result": "LinkGrant[]; a phone that is not an owner receives the target’s name instead of its path"
     },
     "mc.parity": {
       "role": "observer|limited|owner",
@@ -3490,7 +3495,7 @@
         "modId": "string (optional)",
         "testedSha256": "64-hex (optional)"
       },
-      "result": "ParityReport v1"
+      "result": "ParityReport v2 view: the report plus reportId, omissions [{field,total,omitted}] and operation; at most 384 KiB, the rest through mc.page"
     },
     "mc.resolveResource": {
       "role": "observer|limited|owner",
@@ -3504,7 +3509,86 @@
         "domain": "assets|data (optional)",
         "modRoot": "absPath (optional)"
       },
-      "result": "ResourceResolution v1"
+      "result": "ResourceResolution v2 view, bounded like mc.parity"
+    },
+    "mc.links.defaults": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.analysis.v1",
+      "params": {
+        "sessionId": "uuid (optional)"
+      },
+      "result": {
+        "policy": "{remote:boolean,cloud:boolean} a new link would get",
+        "choice": "local|server|hosted",
+        "choices": "[{id,label,policy,note}]",
+        "phones": "string"
+      }
+    },
+    "mc.catalog": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.analysis.v1",
+      "params": {},
+      "result": "[{name,title,description,core,group,input: JSON Schema}]"
+    },
+    "mc.run": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.analysis.v1",
+      "params": {
+        "sessionId": "uuid (one of sessionId, projectId)",
+        "projectId": "uuid",
+        "name": "mc_* name from mc.catalog",
+        "args": "object matching that operation’s input schema",
+        "requestId": "uuid; a newer request with the same id cancels the older"
+      },
+      "result": "the operation’s report as a bounded view: operation, checkedAt, reportId, omissions"
+    },
+    "mc.page": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.analysis.v1",
+      "params": {
+        "sessionId": "uuid (one of sessionId, projectId)",
+        "projectId": "uuid",
+        "reportId": "mcr-<24 hex>",
+        "field": "a field named in omissions",
+        "offset": "int (optional)"
+      },
+      "result": "{reportId, field, offset, items, total, nextOffset}; access to every target of the report is decided again"
+    },
+    "mc.pin": {
+      "role": "limited|owner",
+      "feature": "minecraft.analysis.v1",
+      "params": {
+        "sessionId": "uuid (one of sessionId, projectId)",
+        "projectId": "uuid",
+        "reportId": "mcr-<24 hex>",
+        "fingerprint": "24 hex of a finding in that report",
+        "pinned": "boolean; true marks the finding as intended"
+      },
+      "result": "{fingerprint, pinned}; a marked finding moves to the report’s intended list until its evidence changes"
+    },
+    "mc.cancel": {
+      "role": "observer|limited|owner",
+      "feature": "minecraft.analysis.v1",
+      "params": {
+        "requestId": "uuid given to mc.run"
+      },
+      "result": {
+        "cancelled": "boolean"
+      }
+    },
+    "mc.evidence.attach": {
+      "role": "limited|owner",
+      "feature": "minecraft.analysis.v1",
+      "params": {
+        "sessionId": "uuid",
+        "reportId": "mcr-<24 hex>",
+        "findings": "[fingerprint], up to 400; optional, attaches only these findings and says that others were left out"
+      },
+      "result": {
+        "ref": "{kind:\"mc_evidence\",id,label} for sessions.send references",
+        "summary": "string",
+        "problem": "why the conversation’s current destination may not receive it, or empty"
+      }
     },
     "owner.mc.links.add": {
       "role": "owner",
@@ -3515,6 +3599,14 @@
         "policy": "{remote:boolean,cloud:boolean} (optional)",
         "label": "string (optional)",
         "sessionId": "uuid (optional)"
+      },
+      "result": "LinkGrant"
+    },
+    "owner.mc.links.select": {
+      "role": "owner",
+      "feature": "minecraft.analysis.v1",
+      "params": {
+        "id": "ref"
       },
       "result": "LinkGrant"
     },
@@ -3566,6 +3658,21 @@
       "result": {
         "profile": "MinecraftProfile",
         "path": "string"
+      }
+    },
+    "owner.mc.profile.patch": {
+      "role": "owner",
+      "feature": "minecraft.analysis.v1",
+      "params": {
+        "set": "object of changed fields (optional)",
+        "clear": "string[] of fields to empty (optional)",
+        "expectedRevision": "revision from owner.mc.profile.get (optional)",
+        "recover": "previous|replace, only after the profile could not be read (optional)"
+      },
+      "result": {
+        "profile": "MinecraftProfile",
+        "path": "string",
+        "revision": "string"
       }
     }
   },
@@ -3808,6 +3915,7 @@
     "terminal.v1": "terminal.*: broker-owned PTY terminals on the desktop account; one controller lease, sequenced input without replay, snapshots and deltas with revisions",
     "provider.inference.v1": "Account- and revision-bound Hugging Face non-chat inference and Mistral original-file OCR with cloud policy checks and durable artifact provenance.",
     "provider.bridge.v1": "Account-isolated local LiteLLM worker lifecycle, chat and embeddings; credentials remain inside the desktop broker and private stdio channel.",
-    "minecraft.v1": "Offline Minecraft workspace intelligence (target identity, read-only LinkGrants, cryptographic SHA-256 build parity, effective resource/data layer resolver, and modding profile)."
+    "minecraft.v1": "Offline Minecraft workspace intelligence (target identity, read-only LinkGrants, cryptographic SHA-256 build parity, effective resource/data layer resolver, and modding profile).",
+    "minecraft.analysis.v1": "mc.catalog, mc.links.defaults, mc.run, mc.page, mc.pin, mc.cancel and mc.evidence.attach: every Minecraft analysis through one bounded, pageable, cancellable request, evidence attached by reference, and owner profile edits by field with a revision"
   }
 }

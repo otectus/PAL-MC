@@ -53,7 +53,6 @@
     <string name="work_folder">Folder</string>
     <string name="work_follow_up_question_or_focus">Follow-up question or focus</string>
     <string name="work_generate">Generate</string>
-    <string name="work_glossary_term_translation_one_per_line_optional">Glossary: term = translation, one per line (optional)</string>
     <string name="work_hide_research_options">Hide research options</string>
     <string name="work_handoff_missing_destination">The desktop did not return the destination conversation.</string>
     <string name="work_handoff_saved_open_retry">The planning draft was saved on the desktop, but this phone could not open it: %1$s</string>
@@ -61,7 +60,6 @@
     <string name="work_home">Home</string>
     <string name="work_host_commands_run_as_your_desktop_account_with">Host commands run as your desktop account with access to its files, keys and network. They ask first unless the working profile or a power session currently allows them automatically.</string>
     <string name="work_image_connection">Image connection</string>
-    <string name="work_into_for_example_german">Into (for example German)</string>
     <string name="work_keep_it">Keep it</string>
     <string name="work_later">Later</string>
     <string name="work_literature_research_also_checks_crossref_when_your_site">Literature research also checks Crossref when your site rules allow it.</string>
@@ -155,7 +153,6 @@
     <string name="work_tap_an_element">Tap an element</string>
     <string name="work_the_conversation_its_files_in_pal_and_its">The conversation, its files in PAL and its runs are removed from the desktop. This cannot be undone.</string>
     <string name="work_the_current_approval_rule_could_not_be_read">The current approval rule could not be read. Review the working profile and power sessions in This computer.</string>
-    <string name="work_the_translation_is_saved_as_a_new_file">The translation is saved as a new file in this conversation\'s Library. This file is not changed.</string>
     <string name="work_this_desktop_does_not_offer_the_workbench_to">This desktop does not offer the Workbench to phones yet. Update PAL on your computer, then reconnect.</string>
     <string name="work_this_image_service_may_bill_you">This image service may bill you</string>
     <string name="work_this_lets_the_model_in_run_commands_with">This lets the model in “%1$s” run commands with access to the desktop account\'s files, keys and network.</string>
@@ -163,8 +160,6 @@
     <string name="work_this_phone_can_use_only_the_projects_and">This phone can use only the projects and actions chosen on the desktop. Files, changes, runs and terminals need Full access; change this phone\'s access on the desktop.</string>
     <string name="work_this_review_is_incomplete_applying_is_not_offered">This review is incomplete; applying is not offered.</string>
     <string name="work_thorough">Thorough</string>
-    <string name="work_translate">Translate</string>
-    <string name="work_translate_2">Translate %1$s</string>
     <string name="work_turn_on_host_commands">Turn on Host commands</string>
     <string name="work_type_into_the_page">Type into the page</string>
     <string name="work_unpin">Unpin</string>
@@ -238,7 +233,6 @@
     <string name="work_tablet">Tablet</string>
     <string name="work_the_other_version_is_empty">(The other version is empty.)</string>
     <string name="work_timeline">Timeline</string>
-    <string name="work_translating_on_the_desktop">Translating on the desktop…</string>
     <string name="work_undo_proposed_as_a_new_change_review_it">Undo proposed as a new change; review it in the list.</string>
     <string name="work_undo_these_changes">Undo these changes</string>
     <string name="work_unpinned">Unpinned</string>
@@ -262,7 +256,10 @@
     <string name="work_compare_runs">Compare runs</string>
     <string name="work_compare">Compare</string>
     <string name="work_project_history">Project history</string>
-    <string name="work_schedule_weekly">Schedule weekly</string>
     <string name="work_remove_analysis">Remove analysis</string>
-    <string name="work_analysis_scheduled">Analysis scheduled</string>
+    <string name="work_save_failed">The desktop did not save this. Your text is still here.</string>
+    <string name="work_save_unknown">The desktop could not confirm the save, and the file does not hold your text. It is still here; check the file before trying again.</string>
+    <string name="work_apply_failed">Nothing was applied.</string>
+    <string name="work_apply_partial">Only some of these changes were applied.</string>
+    <string name="work_apply_unknown">The desktop could not confirm what was applied. Check the files before trying again.</string>
 </resources>

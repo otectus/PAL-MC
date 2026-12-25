@@ -1,6 +1,10 @@
 package dev.otectus.pmc.mobile.protocol
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 @Serializable
 data class DestinationPolicy(
@@ -37,15 +41,19 @@ data class TargetIdentity(
     val optionalDeps: List<String> = emptyList(),
     val confidence: String = "none",
     val notes: List<String> = emptyList(),
+    val reportId: String? = null,
 )
+
+/** A list the desktop shortened to fit one answer; `mc.page` reads the rest. */
+@Serializable
+data class ReportOmission(val field: String, val returned: Int = 0, val total: Int = 0)
+
 
 @Serializable
 data class LinkGrant(
     val id: String,
     val sourceCwd: String,
     val targetPath: String,
-    val dev: Long = 0,
-    val ino: Long = 0,
     val access: String = "read_only",
     val policy: DestinationPolicy = DestinationPolicy(),
     val targetKind: String = "general_folder",
@@ -53,7 +61,26 @@ data class LinkGrant(
     val created: Long = 0,
     val updated: Long = 0,
     val status: String? = null,
-)
+    val revision: Long = 0,
+    val selected: Boolean = false,
+) {
+    val name: String get() = label.ifBlank { targetPath.substringAfterLast('/') }
+}
+
+/** Where models may process a target, narrowest first. A phone's own access is decided separately. */
+enum class LinkSharing(val policy: DestinationPolicy) {
+    LOCAL(DestinationPolicy(remote = false, cloud = false)),
+    SERVER(DestinationPolicy(remote = true, cloud = false)),
+    HOSTED(DestinationPolicy(remote = true, cloud = true));
+
+    companion object {
+        /** A policy this app does not know is shown as the narrowest one that covers what it allows. */
+        fun of(policy: DestinationPolicy) = when { policy.cloud -> HOSTED; policy.remote -> SERVER; else -> LOCAL }
+    }
+}
+
+@Serializable
+data class LinkDefaults(val policy: DestinationPolicy = DestinationPolicy(), val phones: String = "")
 
 @Serializable
 data class ParityArtifact(
@@ -68,7 +95,24 @@ data class ParityArtifact(
     val staleSidecar: Boolean? = null,
     val sidecarExpectedSha256: String? = null,
     val auxiliaryReason: String? = null,
+    val module: String? = null,
+    val hashState: String? = null,
+    val excluded: String? = null,
 )
+
+@Serializable
+data class ParityCheck(val result: String = "unknown", val reason: String = "")
+
+@Serializable
+data class ParityChecks(
+    val installedMatchesBuild: ParityCheck = ParityCheck(),
+    val buildMatchesSource: ParityCheck = ParityCheck(),
+    val testedHashMatches: ParityCheck = ParityCheck(),
+    val launchLoaded: ParityCheck = ParityCheck(),
+)
+
+@Serializable
+data class ParityChoice(val modId: String, val loader: String = "unknown", val module: String = "", val fileName: String = "")
 
 @Serializable
 data class StrayModJar(
@@ -113,6 +157,11 @@ data class ParityReport(
     val optionalDependencies: List<OptionalDependencyStatus> = emptyList(),
     val staleAgainstTestedSha: Boolean? = null,
     val notes: List<String> = emptyList(),
+    val checks: ParityChecks? = null,
+    val otherArtifacts: List<ParityArtifact> = emptyList(),
+    val choices: List<ParityChoice> = emptyList(),
+    val reportId: String? = null,
+    val omissions: List<ReportOmission> = emptyList(),
 )
 
 @Serializable
@@ -129,6 +178,9 @@ data class ResourceLayerEntry(
     val replace: Boolean? = null,
     val tagValues: List<String> = emptyList(),
     val syntaxNote: String? = null,
+    val state: String? = null,
+    val basis: String? = null,
+    val problem: String? = null,
 )
 
 @Serializable
@@ -137,6 +189,7 @@ data class ProgrammaticHook(
     val file: String,
     val line: Int,
     val snippet: String,
+    val relevant: Boolean = true,
 )
 
 @Serializable
@@ -159,7 +212,66 @@ data class ResourceResolution(
     val packFormatWarnings: List<String> = emptyList(),
     val runtimeCheckHint: String? = null,
     val notes: List<String> = emptyList(),
+    val reportId: String? = null,
+    val omissions: List<ReportOmission> = emptyList(),
 )
+
+/** One target a report read. */
+@Serializable
+data class ReportSubject(val role: String = "", val label: String = "")
+data class ReportStep(val title: String, val verdict: String, val summary: String, val reportId: String)
+
+/** The shape every deeper analysis shares. */
+@Serializable
+data class EvidenceSpan(val target: String? = null, val path: String = "", val member: String? = null, val line: Int? = null, val excerpt: String? = null) {
+    val place: String get() = listOfNotNull(target, path).joinToString(" › ") + member?.let { "!/$it" }.orEmpty() + line?.let { ":$it" }.orEmpty()
+}
+
+@Serializable
+data class ReportFinding(val rule: String = "", val severity: String = "info", val confidence: String = "possible", val title: String, val detail: String? = null, val evidence: List<EvidenceSpan> = emptyList(), val next: String? = null, val fingerprint: String? = null)
+
+@Serializable
+data class ReportTable(val id: String = "", val title: String = "", val columns: List<String> = emptyList(), val rows: List<List<String>> = emptyList(), val total: Int = 0)
+
+@Serializable
+data class AnalysisReport(
+    val operation: String = "",
+    val verdict: String = "",
+    val confidence: String = "unknown",
+    val summary: String = "",
+    val findings: List<ReportFinding> = emptyList(),
+    /** Marked as intended by the user; they count again when the files behind them change. */
+    val intended: List<ReportFinding> = emptyList(),
+    val tables: List<ReportTable> = emptyList(),
+    val limitations: List<String> = emptyList(),
+    val next: List<String> = emptyList(),
+    val reportId: String? = null,
+    val omissions: List<ReportOmission> = emptyList(),
+    val checkedAt: Long? = null,
+    val targets: List<ReportSubject> = emptyList(),
+    val data: JsonObject? = null,
+) {
+    /** The reports an answer was put together from, when it is one. */
+    val steps: List<ReportStep> get() = (data?.get("steps") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { step ->
+        fun text(key: String) = (step[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        ReportStep(text("title"), text("verdict"), text("summary"), text("reportId"))
+    }
+    /** The same report after the user marked or unmarked one finding. */
+    fun marked(fingerprint: String, pinned: Boolean): AnalysisReport {
+        val all = findings + intended
+        val kept = intended.mapNotNull { it.fingerprint }.toSet().let { if (pinned) it + fingerprint else it - fingerprint }
+        return copy(findings = all.filter { it.fingerprint == null || it.fingerprint !in kept }, intended = all.filter { it.fingerprint != null && it.fingerprint in kept })
+    }
+    /** What blocks a conclusion comes first. */
+    val ranked: List<ReportFinding> get() = findings.sortedBy { when (it.severity) { "error" -> 0; "warning" -> 1; else -> 2 } }
+}
+
+/** One operation of the desktop's catalog; its form is built from [input], the schema the desktop checks. */
+@Serializable
+data class MinecraftOperation(val name: String, val title: String = "", val description: String = "", val core: Boolean = false, val group: String = "", val input: JsonObject = JsonObject(emptyMap()))
+
+@Serializable
+data class AttachedEvidence(val ref: JsonObject, val summary: String = "", val problem: String = "")
 
 @Serializable
 data class MinecraftStatus(
@@ -169,7 +281,12 @@ data class MinecraftStatus(
     val indexBytes: Long = 0,
     val linkCount: Int = 0,
     val cachedJars: Int = 0,
+    /** Recorded builds with PAL's own Gradle files; only an owner's phone is told. */
+    val builds: MinecraftBuildStorage? = null,
 )
+
+@Serializable
+data class MinecraftBuildStorage(val bytes: Long = 0, val receipts: Int = 0)
 
 @Serializable
 data class MinecraftProfile(
@@ -183,6 +300,8 @@ data class MinecraftProfile(
     val aliases: Map<String, String>? = null,
     val firstPartyAuthors: List<String>? = null,
     val thirdPartyReadOnlyGuard: Boolean? = null,
+    val copyConventions: JsonObject? = null,
+    val optionalToolAdapters: Map<String, String>? = null,
 )
 
 @Serializable
@@ -190,17 +309,12 @@ data class MinecraftProfileResponse(
     val profile: MinecraftProfile? = null,
     val path: String = "",
     val warning: String? = null,
+    val revision: String? = null,
+    val unreadable: Boolean = false,
+    val previousAvailable: Boolean = false,
 )
 
 @Serializable
 data class MinecraftSettingsSummary(
     val enabled: Boolean = true,
 )
-
-object MinecraftEvidenceFencer {
-    /** Wraps JSON evidence identically to desktop MinecraftPane.qml so untrusted metadata stays fenced. */
-    fun fence(label: String, json: String): String {
-        val safe = json.replace("</pal_mc_evidence>", "<\\/pal_mc_evidence>")
-        return "$label\n<pal_mc_evidence>\n$safe\n</pal_mc_evidence>"
-    }
-}

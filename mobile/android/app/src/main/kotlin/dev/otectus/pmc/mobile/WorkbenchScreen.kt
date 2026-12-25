@@ -334,7 +334,7 @@ private fun FilesTab(repository: PALRepository, state: MobileState, activity: Fr
     LaunchedEffect(sessionId) { loadRoots() }
     LaunchedEffect(rootId, path) { loadDirectory() }
     val root = roots.firstOrNull { it.str("id") == rootId }
-    openFile?.let { file -> return FileView(repository, activity, sessionId, rootId, root, file) { openFile = null; loadDirectory() } }
+    openFile?.let { file -> return FileView(repository, state, activity, sessionId, rootId, root, file) { openFile = null; loadDirectory() } }
     if (choosing) return FolderChooser(repository, state.sessions.firstOrNull { it.id == sessionId }?.project, { choosing = false }) { chosen, write ->
         choosing = false
         scope.launch {
@@ -467,7 +467,7 @@ internal data class FileEdit(val version: String, val text: String)
 internal val fileEditSaver = androidx.compose.runtime.saveable.listSaver<FileEdit?, String>({ edit -> if (edit == null) emptyList() else listOf(edit.version, edit.text) }, { if (it.size == 2) FileEdit(it[0], it[1]) else null })
 
 @Composable
-private fun FileView(repository: PALRepository, activity: FragmentActivity, sessionId: String, rootId: String, root: JsonObject?, file: String, close: () -> Unit) {
+private fun FileView(repository: PALRepository, state: MobileState, activity: FragmentActivity, sessionId: String, rootId: String, root: JsonObject?, file: String, close: () -> Unit) {
     val strings = androidx.compose.ui.platform.LocalResources.current
 
     val scope = rememberCoroutineScope()
@@ -477,12 +477,8 @@ private fun FileView(repository: PALRepository, activity: FragmentActivity, sess
     var info by remember { mutableStateOf<String?>(null) }
     var find by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
-    var translating by remember { mutableStateOf(false) }
     var table by remember { mutableStateOf<JsonObject?>(null) }
-    var language by rememberSaveable { mutableStateOf("") }
-    var glossary by rememberSaveable { mutableStateOf("") }
     fun load() = scope.launch {
-        error = null
         // The whole text when it fits one change (256 KiB); otherwise the first 300 lines, read only.
         runCatching { repository.read("workbench.files.text", buildJsonObject { put("sessionId", sessionId); put("rootId", rootId); put("path", file) }) as JsonObject }
             .recoverCatching { repository.read("workbench.files.read", buildJsonObject { put("sessionId", sessionId); put("rootId", rootId); put("path", file); put("lineCount", 300) }) as JsonObject }
@@ -497,8 +493,7 @@ private fun FileView(repository: PALRepository, activity: FragmentActivity, sess
             IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.work_back_to_the_folder)) }
             Text(file.substringAfterLast('/'), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1)
             if (editable && current == null) TextButton({ edit = start }) { Text(stringResource(R.string.action_edit)) }
-            if (text?.str("text") != null && current == null) TextButton({ translating = true }) { Text(stringResource(R.string.work_translate)) }
-            if (Regex("\\.(csv|tsv)$", RegexOption.IGNORE_CASE).containsMatchIn(file)) TextButton({ scope.launch {
+            if (state.supports("owner.tables.preview") && Regex("\\.(csv|tsv)$", RegexOption.IGNORE_CASE).containsMatchIn(file)) TextButton({ scope.launch {
                 runCatching { repository.read("owner.tables.preview", buildJsonObject { put("sessionId", sessionId); put("rootId", rootId); put("path", file) }) as JsonObject }.onSuccess { table = it }.onFailure { error = it.message }
             } }) { Text(stringResource(R.string.work_columns)) }
         }
@@ -509,19 +504,6 @@ private fun FileView(repository: PALRepository, activity: FragmentActivity, sess
                 preview.strings("problems").forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
         }, confirmButton = { TextButton({ table = null }) { Text(stringResource(R.string.action_close)) } }) }
-        // §16.3: the translation is a new linked file in this conversation's Library; this file is not changed.
-        if (translating) AlertDialog({ translating = false }, title = { Text(stringResource(R.string.work_translate_2, file.substringAfterLast('/'))) }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(PALLayout.small)) {
-                OutlinedTextField(language, { language = it.take(40) }, singleLine = true, label = { Text(stringResource(R.string.work_into_for_example_german)) })
-                OutlinedTextField(glossary, { glossary = it }, minLines = 2, label = { Text(stringResource(R.string.work_glossary_term_translation_one_per_line_optional)) })
-                Text(stringResource(R.string.work_the_translation_is_saved_as_a_new_file), style = MaterialTheme.typography.bodySmall)
-            }
-        }, confirmButton = { Button({ translating = false; scope.launch {
-            info = strings.getString(R.string.work_translating_on_the_desktop)
-            val pairs = glossary.lines().mapNotNull { line -> line.split('=', limit = 2).takeIf { it.size == 2 && it[0].isNotBlank() }?.let { buildJsonObject { put("source", it[0].trim()); put("target", it[1].trim()) } } }
-            runCatching { repository.mutate("owner.translate", buildJsonObject { put("sessionId", sessionId); put("targetLanguage", language.trim()); put("input", buildJsonObject { put("kind", "file"); put("rootId", rootId); put("path", file) }); if (pairs.isNotEmpty()) put("glossary", JsonArray(pairs)) }, strings.getString(R.string.work_translate_2, file)) as JsonObject }
-                .onSuccess { result -> info = result.str("summary"); if (result.str("status") != "completed") { error = result.str("summary"); info = null } }.onFailure { error = it.message; info = null }
-        } }, enabled = language.isNotBlank()) { Text(stringResource(R.string.work_translate)) } }, dismissButton = { TextButton({ translating = false }) { Text(stringResource(R.string.action_cancel)) } })
         Text("${root?.str("path").orEmpty()}/$file", Modifier.padding(horizontal = PALLayout.groupGap), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Status(error, info)
         if (current != null) {
@@ -532,12 +514,15 @@ private fun FileView(repository: PALRepository, activity: FragmentActivity, sess
                     saving = true; error = null
                     scope.launch {
                         // The owner's own edit, checked against the version shown: a newer desktop change is never overwritten.
-                        runCatching { signed(activity, repository, "workbench.changes.propose", buildJsonObject {
+                        val outcome = ownerCall { signed(activity, repository, "workbench.changes.propose", buildJsonObject {
                             put("sessionId", sessionId); put("apply", true); put("reason", "Edited on the phone")
                             put("operations", buildJsonArray { add(buildJsonObject { put("kind", "patch_text"); put("rootId", rootId); put("path", file); put("baseVersion", current.version); put("content", current.text) }) })
-                        }, strings.getString(R.string.work_save_2, file.substringAfterLast('/'))) as JsonObject }
-                            .onSuccess { value -> val applied = value.obj("applied"); info = if (applied?.str("status") == "applied" || applied?.str("state") == "applied" || applied != null) strings.getString(R.string.work_saved_on_the_desktop) else strings.getString(R.string.work_proposed_for_review); edit = null; load() }
-                            .onFailure { error = it.message + strings.getString(R.string.work_reload_to_see_the_desktops_current_version_your) }
+                        }, strings.getString(R.string.work_save_2, file.substringAfterLast('/'))) }.fold(ChangeOutcome::ofProposal, ChangeOutcome::ofFailure)
+                        val settled = if (outcome is ChangeOutcome.Unknown) settle(outcome, current.text, ownerCall { (repository.read("workbench.files.text", buildJsonObject { put("sessionId", sessionId); put("rootId", rootId); put("path", file) }) as JsonObject).str("text") }.getOrNull()) else outcome
+                        // The edit is only let go once the desktop confirmed it.
+                        if (settled == ChangeOutcome.Applied) { info = strings.getString(R.string.work_saved_on_the_desktop); edit = null; load() }
+                        else { info = if (settled is ChangeOutcome.Proposed) strings.getString(R.string.work_proposed_for_review) else null
+                            error = if (settled is ChangeOutcome.Proposed) null else listOf(strings.getString(if (settled is ChangeOutcome.Unknown) R.string.work_save_unknown else R.string.work_save_failed), settled.detail).filter(String::isNotEmpty).joinToString(" ") }
                         saving = false
                     }
                 }, enabled = !saving) { Text(if (saving) stringResource(R.string.computer_saving) else stringResource(R.string.action_save)) }
@@ -615,8 +600,10 @@ private fun ChangesTab(repository: PALRepository, state: MobileState, activity: 
             Row(Modifier.padding(PALLayout.groupGap), horizontalArrangement = Arrangement.spacedBy(PALLayout.small)) {
                 if (status == "pending") {
                     Button({ busy = true; scope.launch {
-                        runCatching { signed(activity, repository, "workbench.changes.apply", buildJsonObject { put("sessionId", sessionId); put("changeSetId", id); put("digest", current.str("digest").orEmpty()) }, strings.getString(R.string.work_apply_these_changes_on_the_desktop)) }
-                            .onSuccess { info = strings.getString(R.string.work_applied_per_file_outcomes_are_shown_above); open(id) }.onFailure { error = it.message }
+                        val outcome = ownerCall { signed(activity, repository, "workbench.changes.apply", buildJsonObject { put("sessionId", sessionId); put("changeSetId", id); put("digest", current.str("digest").orEmpty()) }, strings.getString(R.string.work_apply_these_changes_on_the_desktop)) }.fold(ChangeOutcome::of, ChangeOutcome::ofFailure)
+                        if (outcome == ChangeOutcome.Applied) { error = null; info = strings.getString(R.string.work_applied_per_file_outcomes_are_shown_above) }
+                        else { info = null; error = listOf(strings.getString(when (outcome) { is ChangeOutcome.Partial -> R.string.work_apply_partial; is ChangeOutcome.Unknown -> R.string.work_apply_unknown; else -> R.string.work_apply_failed }), outcome.detail).filter(String::isNotEmpty).joinToString(" ") }
+                        open(id)
                         busy = false } }, enabled = !busy && current.isTrue("approvable")) { Text(stringResource(R.string.computer_apply_2)) }
                     OutlinedButton({ scope.launch { runCatching { repository.mutate("workbench.changes.decline", buildJsonObject { put("sessionId", sessionId); put("changeSetId", id) }) }.onSuccess { review = null; load() }.onFailure { error = it.message } } }, enabled = !busy) { Text(stringResource(R.string.work_decline)) }
                 }
@@ -1113,7 +1100,6 @@ private fun RunsTab(repository: PALRepository, state: MobileState, activity: Fra
                 TextButton({ scope.launch { runCatching { repository.request("workbench.codelab.load", buildJsonObject { put("sessionId", sessionId); put("id", item.str("id").orEmpty()) }) as JsonObject }.onSuccess { loaded ->
                     setDraft(loaded)
                 }.onFailure { error = it.message } } }) { Text(stringResource(R.string.work_load)) }
-                TextButton({ scope.launch { val days=if ((item.int("days") ?: 0)>0) 0 else 7; runCatching { signed(activity, repository, "workbench.codelab.schedule", buildJsonObject { put("sessionId", sessionId); put("id", item.str("id").orEmpty()); put("days", days) }, strings.getString(R.string.work_schedule_weekly)) }.onSuccess { value -> info = if(days==0) "Schedule disabled" else strings.getString(R.string.work_analysis_scheduled); runCatching { repository.request("workbench.codelab.library", buildJsonObject { put("sessionId",sessionId) }) }.onSuccess { saved=it.objects() } }.onFailure { error = it.message } } }) { Text(if ((item.int("days") ?: 0)>0) "Disable schedule" else stringResource(R.string.work_schedule_weekly)) }
                 TextButton({ scope.launch { runCatching { repository.mutate("workbench.codelab.remove", buildJsonObject { put("sessionId", sessionId); put("id", item.str("id").orEmpty()) }) }.onSuccess { saved = saved.filterNot { entry -> entry.str("id") == item.str("id") } }.onFailure { error = it.message } } }) { Text(stringResource(R.string.work_remove_analysis)) }
             } }
         }
