@@ -1,5 +1,7 @@
 # PAL desktop, broker and Android audit
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](CAPABILITIES.md) is current.
+
 The review covers the working tree on `ui-overhaul` at `dd82dae`, including the existing uncommitted owner-phone and desktop work. The table records observations made before changing application source or tests. Paths and line numbers refer to that baseline. Raw local evidence is under `build/e2e-audit/`.
 
 ## Workflow review

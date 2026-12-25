@@ -1,5 +1,7 @@
 # Repository remediation implementation record
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](CAPABILITIES.md) is current.
+
 This work applies `PAL_Repository_Remediation_Spec.md` to the existing `ui-overhaul` checkout at `c99b682af7fe6b8316400201369117b3a64f71b3`, preserving its pre-existing uncommitted changes. The audit baseline is `c65798e21338b4cbec9f686e6e2fb619e8b141ef`. This record describes the fixes and their evidence; it does **not** certify exhaustive repository coverage or release readiness.
 
 ## Implemented finding corrections

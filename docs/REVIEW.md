@@ -1,5 +1,7 @@
 # PAL project review
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](CAPABILITIES.md) is current.
+
 Historical audit: file paths and inventories below describe the reviewed revision. The October 15, 2026 avatar replacement retired the legacy sprites, cutout atlases and preparation scripts; current avatar sources and checks are documented in README.md and VALIDATION.md.
 
 ## 1. Summary

@@ -1,5 +1,7 @@
 # PAL Mobile refinement
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](../../CAPABILITIES.md) is current.
+
 Work started at `322d981` on `design/pal-mobile-refinement`.
 
 | Stage | Progress and decision |

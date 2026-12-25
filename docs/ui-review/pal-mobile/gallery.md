@@ -1,5 +1,7 @@
 # PAL Mobile before and after
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](../../CAPABILITIES.md) is current.
+
 Each pair shows the same journey on the isolated Android emulator. Broker timestamps, generated conversation names and test project paths vary between runs. The fixtures use identical sample text for a closer comparison. [Capture provenance and runtime checks](validation.md)
 
 | Journey | Before | After |

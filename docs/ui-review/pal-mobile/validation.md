@@ -1,5 +1,7 @@
 # PAL Mobile UI review validation
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](../../CAPABILITIES.md) is current.
+
 ## Device and build provenance
 
 - All Android work used the disposable Android 15 / API 35 `x86_64` AVD `emulator-5604` through private ADB server port `5049`. The attached personal Pixel 10 Pro was never selected or modified.

@@ -1,5 +1,7 @@
 # PAL desktop design
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](../CAPABILITIES.md) is current.
+
 PAL’s workspace is a reading surface. Keep the companion visible at the edge, give the conversation the central column and let the person bring tools alongside it. Apply the saved avatar’s hue to selection, primary actions and keyboard focus. Use character artwork at its original proportions.
 
 ## Audit of the working tree

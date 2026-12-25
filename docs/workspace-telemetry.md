@@ -22,8 +22,6 @@ use persistent provider conversations. No verified ephemeral input channel is
 implemented for them. This limitation appears in the settings panel and status.
 Enabling telemetry does not silently add it to CLI prompts or histories.
 
-![Settings → Workspace telemetry, off by default, with workspace selection, ignore patterns and capture options](../screenshots/settings-telemetry.png)
-
 ## Installation and walkthrough
 
 Build with `npm run build`; normal CMake installation installs `pal-report`,
@@ -85,16 +83,19 @@ queue, rather than modifying state directly.
   external directory; no remote/config/object data is inspected there.
 - Exclusions are applied before registering inotify watches. Defaults include
   `.git`, dependency directories, build output and caches, plus temp/swap files.
-  User patterns use Node path glob syntax. Small root `.gitignore` files contribute
-  positive patterns; nested files and negation/re-inclusion semantics are not
-  implemented. Reconfigure to reload ignore files. Select the repository root for
+  User patterns use Node path glob syntax. The root `.gitignore` contributes its
+  patterns, and `.palignore` files count in every folder, as they do everywhere else
+  in PAL. Lines starting with `!` are never used, so a pattern can only hide. A file
+  that changes is read again at once; a `.palignore` that cannot be applied hides its
+  whole folder. Status shows the watcher as degraded when a
+  limit or an unreadable folder leaves some out. Select the repository root for
   branch reporting; a selected subdirectory does not search outside its boundary.
 - Events debounce for 500 ms per canonical path. Rename-over saves record the
   destination. Deletions remove recent entries. Only path, event type and receipt/
   display timestamps are retained for file edits; no edited file content is read.
 - Limits: 16 connections, 16 KiB per line, 1-second idle timeout, 256 queued shell
   events, 256 queued filesystem events, 256 sessions/sequence entries, 1,024 pending
-  debounce paths, 8,192 directory watches, 64 roots/patterns, and five edits/root.
+  debounce paths, 32,768 directory watches, 64 roots/patterns, and five edits/root.
   Drops and degradation are explicit. These bounds also cover work waiting on
   canonicalization. Native event reads are bounded to 64 KiB.
 - `IN_Q_OVERFLOW`, registration/watch limits and debounce exhaustion mark the
@@ -104,6 +105,9 @@ queue, rather than modifying state directly.
   Reducing selected trees/exclusions or raising an appropriate limit, followed by
   Pause/Resume, restores collection. Events dropped during overload cannot be
   reconstructed.
+- PAL for Minecraft and a stock PAL use the same socket and shell hooks. When both have
+  telemetry on, the one that started first receives the events and the other reports the
+  socket as in use.
 - Socket: `$XDG_RUNTIME_DIR/pal/telemetry.sock`, otherwise
   `/tmp/pal-$UID/telemetry.sock` in a private 0700 directory. The socket is 0600.
   The existing explicit `PAL_RUNTIME_DIR` development/test override is respected

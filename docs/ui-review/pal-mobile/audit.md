@@ -1,5 +1,7 @@
 # PAL Mobile inventory and design brief
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](../../CAPABILITIES.md) is current.
+
 ## Scope
 
 At revision `322d981`, the app is a Kotlin single-activity Android client. Compose Material 3 renders the shell, CommonMark with GFM tables renders messages, CameraX and ZXing read offers, and a pinned connection supplies desktop state. Gradle sets minimum API 30 and target/compile API 37. The manifest permits resizing, free rotation, RTL, optional cameras and sharing multiple images. The shell has bottom navigation on phones, a rail in landscape and wide windows, and a labelled selector at large type. Both system light and dark appearance are implemented.

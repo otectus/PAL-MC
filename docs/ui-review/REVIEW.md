@@ -1,5 +1,7 @@
 # PAL desktop UI/UX review
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](../CAPABILITIES.md) is current.
+
 Date: 2026-10-01. Scope: compact panel, expanded workspace, pet ↔ panel ↔ workspace transitions, pending-approval bubble and tray as entry/exit points. Everything below was run against the workspace build with isolated `PAL_STATE_DIR`/`PAL_RUNTIME_DIR` (the UI-check harness creates them under `/tmp`), the local Ollama and Codex fixtures only, and the real Hyprland session for layer-shell behaviour. The user's broker, state and running client were not touched.
 
 Evidence tags: **Observed** = reproduced with a screenshot or log; **Code-inferred** = read in source, not reproduced; **Assumed** = neither.

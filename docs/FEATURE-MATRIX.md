@@ -1,5 +1,7 @@
 # PAL desktop and phone feature matrix
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](CAPABILITIES.md) is current.
+
 Reconciled against source on 2026-11-20 (desktop and mobile 0.1.5, protocol `cere.mobile.v1` 1.1); device roles and the PAL Everywhere rows added on 2026-11-21; providers, tasks, media, documents, accounts, collectors, code, browser, services and phone extras added on 2026-11-23, voice settings on 2026-11-24 (desktop and mobile 2.0.2), automatic resume after usage limits on 2026-11-28. Source is the authority: when this file and the code disagree, the code is right and this file is out of date. `tests/feature-matrix.test.ts` checks that every phone operation in `broker/remote/schemas.ts` is listed in the operation index below with its permission, that every F01–F98 row of `mobile/MOBILE_PLAN.md` appears exactly once, and that every test file named here exists.
 
 **Status vocabulary.** *Both*: the same broker operation and semantics on desktop and phone. *Phone adapted*: the same capability with phone-specific presentation. *Phone read*: the phone reads; changes stay on the desktop for the stated reason. *Desktop only*: a deliberate local-administration boundary, with its reason. *Withheld*: the capability exists but is not offered to a phone until the stated condition holds. *Not built*: planned, not implemented; the next action names the work.

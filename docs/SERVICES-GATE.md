@@ -1,5 +1,7 @@
 # Desktop services gate
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](CAPABILITIES.md) is current.
+
 W14 of the desktop and mobile review: each secondary desktop service has a fixture gate that runs in `npm test` (inside `tools/test-virtual-desktop.sh` for anything that touches the desktop), and, where a fixture cannot reach the behavior, a harmless installed-system check or an explicit limitation. This is a completion gate, not a list of defects. A row is **gated** when its listed tests run in the ordinary suite; **installed check** names a command to run on the target system; **limitation** says what no automated check here covers.
 
 | Area (W14 item) | What must hold | Fixture gate | Installed check | Limitation |

@@ -1,5 +1,7 @@
 # Desktop and mobile review: implementation and validation record
 
+> **Record of the original PAL.** This was written for PAL before PAL for Minecraft was split from it. It is kept unchanged as history and names features, files and tests that this edition does not have. [What this edition can do](CAPABILITIES.md) is current.
+
 Implementation of `PAL_Desktop_Mobile_Review_and_Implementation_Instructions.md` (W01–W16) on branch `ui-overhaul`, starting from the reviewed commit `6ea5ce3`, recorded 2026-10-20, before any of it was pushed. Nothing was published, no repository setting was changed, and the installed PAL application and broker were not touched. The owner's unrelated uncommitted work in the same checkout stays uncommitted and is not part of these commits or artifacts.
 
 **Machine.** CachyOS rolling, Linux 7.2.11, x86_64, Qt 6.12.0, Hyprland 0.56.2; Node 26.11.1 (system), 24.22.0 and 26.8.2 (official builds, SHA-256 verified); Codex CLI 0.163.0, Claude Code 2.1.303, Ollama 0.34.4, `agy` 1.4.3; Android emulators API 37 and API 36. Desktop checks ran in `tools/test-virtual-desktop.sh` (private Hyprland under Cage on the Intel GPU; no access to the working desktop). The session ran at `SCHED_IDLE` under heavy background load, and the machine rebooted once; timing-sensitive checks were judged against unmodified HEAD under the same conditions.

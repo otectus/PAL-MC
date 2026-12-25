@@ -1,5 +1,38 @@
 # Validation record
 
+## PAL for Minecraft: audit and Minecraft workstreams — December 24, 2026
+
+The 69 findings (`PAL-001`–`PAL-069`) and nine workstreams (`MC-01`–`MC-09`) of the December 2026 audit, started from `dd23533`. These identifiers are not those of the 2.1.0 audit below. Everything ran on CachyOS (Linux 6.18, x86_64, 24 threads, 31 GB) with Node 26.15.0. No provider, release service or real game was contacted.
+
+| Check | Result |
+| --- | --- |
+| `npx tsc --noEmit` | No errors. |
+| All `tests/*.test.ts` | 1,602 tests: 1,596 passed, 0 failed, 6 skipped (5 need the private Hyprland or audio desktop of `tools/test-virtual-desktop.sh`, 1 needs English Tesseract data). |
+| Native build and `ctest` | Built without errors; the QML component tests passed. |
+| `pal-ui-check`, 17 slots offscreen | All passed. |
+| Android: `:core:protocol:test :core:data:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDev` | Successful: 25, 112 and 39 tests, 0 failed; both APKs built. |
+| `node tools/mobile-contract.ts --check`, `node tools/capabilities.ts --check` | Up to date. |
+| `tools/minecraft-smoke-readonly.ts` on write-protected copies, in a path with a space | A Forge 1.20.1 project with its pack and a NeoForge 1.21.1 project with an instance: both recognized, both compared. A listing with modes, times, link targets and hashes was identical before and after. |
+| Cases the audit observed, run through the old and the new broker | Old: a different installed mod was an `exact_match`, a failed mod counted as loaded, an archive had no layers, a NeoForge project was `mixed`, a numeric version was `verified`. New: `not_installed`, `failed`, one layer, `neoforge`, `partial`. |
+| Real Gradle builds through PAL's own run path, on disposable copies with network allowed | Forge 1.20.1 (Java 17): passed, 103 project tests, 28 s. NeoForge 1.21.1 (Java 21): passed, 1,196 tests, 45 s. NeoForge 26.1.2 (Java 25): passed, 227 tests, 34 s. Without network, a build whose files are not cached ends as `missing_dependency` or `failed` with the reason. |
+
+**Performance** (`tests/minecraft-perf.test.ts`, one run):
+
+| | 425 JARs | 160 JARs with 192,000 files |
+| --- | --- | --- |
+| First comparison | 286 ms | 443 ms |
+| Repeated, 95th percentile | 16 ms | 15 ms |
+| Resource lookup | 17 ms | 32 ms |
+| Worker heap | 13 MiB | 186 MiB |
+| Process memory | 245 MiB | 648 MiB |
+| Index | 4.7 MiB | 13.9 MiB |
+
+On a real instance with 613 mods the question about a quest took 10.4 seconds the first time, about 530 MB of memory and 28 MB of index.
+
+Not run: a phone or emulator; the changed screens in a visible window; downloading a Gradle distribution; datagen, client, server and GameTest tasks of a real project; publishing to CurseForge, Modrinth or GitHub (local stand-ins only); KubeJS other than made-up scripts in the style of version 6; the desktop tests that need the private compositor.
+
+The entries below are the history of the original PAL. They name features and files this edition does not have.
+
 ## PAL 2.1.0 — December 22, 2026
 
 Client audit remediation (`PAL-001`–`PAL-036`, tasks `T01`–`T28`) and version bump to desktop and Android source **2.1.0** (Android `versionCode 2001000`). Built and verified locally on CachyOS/Arch Linux with Qt 6.12.1 (`qt6-multimedia` + `qt6-multimedia-ffmpeg`), GCC 16.2.1, SoX_ng 14.8.0.1, Bubblewrap 0.13.1, Python 3.14.10, Google Chrome, JDK 17, and Android SDK build-tools 36.0.0.
@@ -103,7 +136,7 @@ Not run: `qmltestrunner` and `pal-ui-check` (no QML changed), the Android checks
 
 ## PAL 2.0.2 — November 24, 2026
 
-Covers the whole release: providers, time awareness, recordings and documents, analysis sessions, pinned sources, accounts, collectors and history, the code index, the browser companion, services, speech, and the phone work. Provider-specific evidence is in [docs/providers/2.0.2-validation.md](docs/providers/2.0.2-validation.md), the phone's in [docs/mobile/TESTING.md](docs/mobile/TESTING.md). The checks ran on the published source with Qt 6.12, and Node 26.13.1 unless another version is named. “As CI” means a sandbox without network that holds only the packages, fonts and QML modules the GitHub jobs install.
+Covers the whole release: providers, time awareness, recordings and documents, analysis sessions, pinned sources, accounts, collectors and history, the code index, the browser companion, services, speech, and the phone work. Provider-specific evidence is in [docs/providers/2.0.2-validation.md](docs/providers/2.0.2-validation.md), the phone's in docs/mobile/TESTING.md. The checks ran on the published source with Qt 6.12, and Node 26.13.1 unless another version is named. “As CI” means a sandbox without network that holds only the packages, fonts and QML modules the GitHub jobs install.
 
 | Check | Result |
 | --- | --- |
@@ -112,7 +145,7 @@ Covers the whole release: providers, time awareness, recordings and documents, a
 | `node --test tests/*.test.ts`, with the tools installed here | 1,484 tests: 1,439 passed, 45 skipped, 0 failed. Most skips are optional avatar authoring sources. |
 | `pal-ui-check`, every slot but the review ones, and `reviewSurfacesAtScale`, as CI, on Node 26.8.2 and 26.13.1 | 137 passed, 0 failed, 10 skipped in 25 min. Eight skips need the live compositor or Spotify. The other two need Bubblewrap and passed where it is available (`analysisSessionCells`, `runsPaneFocusedAcceptance`). |
 | `ctest` | 6/6: five offscreen, the GPU `avatar` case on the private virtual desktop. |
-| Android gates, emulator suite and paired checks | Passed; see [TESTING.md](docs/mobile/TESTING.md). |
+| Android gates, emulator suite and paired checks | Passed; see TESTING.md. |
 | Documentation screenshots, `tools/screenshots/run.sh` | 23 slots passed; every image was retaken from this source. |
 
 Found and fixed while checking:
@@ -350,7 +383,7 @@ Changes and safeguards:
 
 All **6,120** prepared route frames were audited for clipping and standing sole alignment; all twenty pose sheets were visually reviewed across wave, thinking, presenting, celebration, blush, pickup and held blinking. The six routes include all aliases. Hover/click intensity, carry loops/reversal, smooth return and idle restoration are also exercised through the actual QML interaction path. The twelve portrait cells per avatar, neutral artwork, catalog, palettes, motion definitions and rig geometry are preserved. Carry frame pixels are compared against the original atlas snapshots.
 
-Before/after evidence committed for review: [native software blush captures, eight avatars](artwork/avatars/validation/seams/software-before-after.png), [animated blush comparison](artwork/avatars/validation/seams/blush-before-after.gif) / [MP4](artwork/avatars/validation/seams/blush-before-after.mp4), and all twenty route/blink storyboards (`artwork/avatars/validation/seams/storyboards`). The animation compares Archy, Leafy, Cachy, Pomni, Rem and Witty through entry, full blush and return, at half playback speed. It uses preserved original and corrected packed frames; the static comparison uses actual native software captures. Original atlases, registration metadata, the initial dirty-worktree patch and baseline captures remain locally under `build/avatar-seam-audit/before/` and `native-before/`.
+Before/after evidence committed for review: native software blush captures, eight avatars (`software-before-after.png`), animated blush comparison (`blush-before-after.gif`) / MP4 (`blush-before-after.mp4`), and all twenty route/blink storyboards (`artwork/avatars/validation/seams/storyboards`). The animation compares Archy, Leafy, Cachy, Pomni, Rem and Witty through entry, full blush and return, at half playback speed. It uses preserved original and corrected packed frames; the static comparison uses actual native software captures. Original atlases, registration metadata, the initial dirty-worktree patch and baseline captures remain locally under `build/avatar-seam-audit/before/` and `native-before/`.
 
 Builds, executable test suites, rendered evidence and staged startup used the private desktop wrapper described below, with `PAL_CAGE_BINARY="$PWD/build/witty-validation/virtual-deps/cage-build/cage"`. Source/diff inspection and some read-only pixel/coordinate diagnostics ran directly. Final rendering runs and package checks are scripted in `build/avatar-seam-audit/run-accepted-validation.sh`; exact command output, isolation records and exit codes are retained under `build/avatar-seam-audit/accepted/`.
 

@@ -4,20 +4,9 @@ The Workbench lets an Ollama or API conversation work with real files, images an
 
 The expanded workspace starts with the conversation. Use the panel icon in the bottom-right corner of the window or press **Ctrl+Shift+W** to open or close the Workbench. PAL remembers your choice. Drag the divider to resize the pane, or focus the divider and use the arrow keys. Double-click or press **Home** to restore its default width. **Expand Workbench** gives the active pane the main area, and **Restore split view** returns to side-by-side chat.
 
-In a narrow window, the same bottom-right button opens and closes the Workbench sheet. **Chat** returns to the composer. **Panes** folds the list of tools, and the command palette can jump directly to a tool such as **Open Notes** or **Browse project files**.
+In a narrow window, the same bottom-right button opens and closes the Workbench sheet. **Chat** returns to the composer. **Panes** folds the list of tools, and the command palette can jump directly to a tool such as **Browse project files** or **Compare build and installed mod**.
 
-The tabs are **Files**, **Preview**, **Changes**, **Images**, **Runs**, **Terminal**, **Research**, **Canvas**, **Media**, **Notes**, **Shelf** and **Accounts**.
-
-<table>
-<tr>
-<td width="50%" valign="top"><img src="../screenshots/workbench-files.png" alt="The Files pane listing a project folder beside a conversation"><br><b>Files</b> beside the conversation.</td>
-<td width="50%" valign="top"><img src="../screenshots/workbench-changes.png" alt="A change waiting for review with its diff"><br>A change waiting in <b>Changes</b>.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="../screenshots/reference-picker.png" alt="The reference picker above the composer after typing @dra"><br><b>@</b> in the composer.</td>
-<td width="50%" valign="top"><img src="../screenshots/image-editor.png" alt="The image editor with its tools below a screenshot"><br>The image editor.</td>
-</tr>
-</table>
+The tabs are **Files**, **Preview**, **Changes**, **Images**, **Runs**, **Terminal**, **Shelf** and **Minecraft**. [Working on mods and packs](MINECRAFT.md) describes the last one.
 
 ## What the model may use
 
@@ -43,6 +32,8 @@ Choose a folder with **Choose folder…** or keep a private **conversation works
 PAL opens files through a small helper (`pal-workspacefs`) that refuses `..`, symlinks and paths outside the folder at the kernel level. If the helper is missing, the Files tab says so and file tools stay off.
 
 **Browse** one folder level at a time. **Filter names** filters what is listed, and **Search contents** searches file text (literal, or **Regex** when `ripgrep` is installed). Results say when a search stopped early and why. **Preview** shows text with line numbers, renders Markdown, and shows the file's version. **Edit** turns the preview into an editor; **Review change** sends your edit to the same review as a model's proposal.
+
+**Leave files out with `.palignore`.** The file uses `.gitignore` patterns, counted from the folder it is in, and may be in any folder of the project. Listings, search, references, the code index and activity all follow it. It can only hide: a line that starts with `!` is not used. A `.palignore` that cannot be read, or is too large, hides everything beside and below it until you repair it. `.gitignore` itself only keeps files out of the code index and activity.
 
 ## Reviewing changes
 
@@ -75,9 +66,7 @@ Images, imports, extractions and Code Lab outputs are kept as **conversation fil
 - **Pin** keeps a file on the project **Shelf**. **Share with project** makes it findable from other conversations in the same project. Sharing does not add it to prompts.
 - **Remove from conversation** forgets a file here. It can also remove what was made from it (extractions, OCR text, edits saved as new files). The stored copy and its thumbnails are deleted when nothing else uses them. Exported copies elsewhere are untouched.
 - Documents are read by extraction: PDF text by page (poppler), DOCX paragraphs and tables, XLSX cells (formulas are shown with their cached values; hidden sheets are left out), CSV, JSON, XML and HTML. Macros never run and external links are never fetched. Scanned pages are reported so you can use OCR on them.
-- Recordings imported with **More › Transcribe a recording** also keep a timestamped transcript (WebVTT) as a conversation file; **Media** shows them (below).
 
-**Documents.** **More › Write a document…** starts from a blank page or a template (report, decision record, meeting notes, comparison, project status). **Export as PDF or Word…** does the same for a file, a reply, a conversation or a research report: PDF, Word, a web page or Markdown. The result is a new conversation file, and the model can make one when you ask. PDF needs PAL's `pal-document` helper, which the build makes.
 
 ## Images
 
@@ -108,7 +97,7 @@ Low-memory mode (in the same settings) runs one local GPU job at a time and lets
 
 - The **vision helper** lets a conversation whose model cannot see images ask another model about one image. Its answers are labeled as the helper's.
 - **OCR** uses Tesseract on this computer, with the languages you set (for example `eng+deu`).
-- The **review helper** is a second model for narrow reviews: summarizing documents, reviewing a pending change set, or summarizing research material. It receives only the inputs chosen for that request, has no tools and changes nothing. Its calls appear in Activity.
+- The **review helper** is a second model for narrow reviews: summarizing documents, reviewing a pending change set, or summarizing material you pass it. It receives only the inputs chosen for that request, has no tools and changes nothing. Its calls appear in Activity.
 
 Images and files are never sent to a helper whose destination their permissions do not allow.
 
@@ -130,9 +119,9 @@ Open **Workbench › Runs › Code Lab**. If execution is off, the setup action 
 
 **Take rows to a spreadsheet.** When a result table has cells that a spreadsheet would run as formulas, **Keep formulas as text for spreadsheets** adds an apostrophe to each in the export. The source version stays as it is.
 
-**Reuse the method.** Save a successful run as a named analysis and load it from another conversation in the same project. Replace unavailable inputs before running. A schedule runs while the broker is active, uses the latest authorized input versions, and pauses when its authorization, schema or runtime changes. The result ZIP contains code, parameters, runtime helpers, input hashes, selected output files and a replay command. Supply the original input files in manifest order to replay it on a compatible Linux machine.
+**Reuse the method.** Save a successful run as a named analysis and load it from another conversation in the same project. Replace unavailable inputs before running. The result ZIP contains code, parameters, runtime helpers, input hashes, selected output files and a replay command. Supply the original input files in manifest order to replay it on a compatible Linux machine.
 
-Commands in a workspace folder (folder permission **Run approved commands here**) always ask when a model wants one; you can run one yourself from **Runs**. They run isolated with that folder writable and report the files they changed. Git inspection (status, diff, log) is read-only, with hooks and external diff programs disabled.
+Commands in a workspace folder (folder permission **Run approved commands here**) always ask when a model wants one; you can run one yourself from **Runs**. They run isolated with that folder writable and report the files they changed. The report is a comparison of the folder before and after: counts are complete, the list of names is shortened when it is long, and when a folder could not be read in full the run says that changes there are unknown instead of saying there were none. Git inspection (status, diff, log) is read-only, with hooks and external diff programs disabled.
 
 If isolation cannot be established, for example because `bubblewrap` is not installed, Code Lab and commands are reported as unavailable instead of running unconfined.
 
@@ -151,7 +140,7 @@ The **Shelf** tab lists what this project has collected: shared and pinned files
 - **Data to report**
 - **Release materials**
 
-Each one stages real outputs, such as a change set for review, image or chart files, or a cited briefing. A recipe draft gets the folders you referenced with the same permissions, and sends exactly the references you reviewed. Schedules for conversations that use the Workbench also check its folders and their permissions, the image backends and Code Lab. Any change pauses the schedule for a fresh review.
+Each one stages real outputs, such as a change set for review, image or chart files, or a cited briefing. A recipe draft gets the folders you referenced with the same permissions, and sends exactly the references you reviewed. A preview is reviewed once: if it expired, or what it covers changed since, PAL says so and makes a new one instead of sending the old one.
 
 ## Connections and tool servers
 
@@ -172,49 +161,15 @@ Ready servers show when their tools were last listed. **Resources…** browses a
 
 **Backup and restore** can include conversation files: their records always, and their contents unless you turn that off. A restore checks every file's hash. Files whose contents are missing or altered come back without their contents, and the review tells you how many. Folder access, pending changes, image and analysis runs, budgets in progress and edit grants are never restored. Tools stay paused after a restore, and a backup made before you forgot something brings back no conversation files.
 
-A phone with limited access sees Workbench cards as text in Activity; folders, files, images, runs and Workbench settings stay on the desktop for it. A phone with full access uses the same services from its **Work** tab (files, changes, library and transfers, runs, research, canvas, shelf, notes, accounts, terminal) and **Settings › This computer**; see [the feature matrix](FEATURE-MATRIX.md) and [phone setup](mobile/SETUP.md#phones-with-full-access).
+A phone with limited access sees Workbench cards as text in Activity; folders, files, images, runs and Workbench settings stay on the desktop for it. A phone with full access uses the same services from its **Work** tab (files, changes, library and transfers, runs, shelf, terminal) and **Settings › This computer**; see [what this edition can do](CAPABILITIES.md) and [PMC Mobile](../mobile/android/README.md).
 
 ## Terminal
 
 **Terminal** opens a real terminal on this computer: Bash, Fish, Zsh or sh, chosen explicitly (Bash is Bash even when your login shell is Fish), in a folder you pick, as your account. The broker owns it, so it keeps running when the Workbench closes or a phone disconnects, and its screen can be reopened from the desktop or a phone. One device types at a time. On the phone, **Take control** moves typing from the current controller to your keyboard. **Resume typing** reconnects a phone that already controls the shell. The desktop offers **Take control from the phone** to move typing back. Input is never stored, scrollback keeps the last 10,000 lines, and up to four terminals run at once. Closing one stops its process group and reports anything that would not stop. After PAL restarts, terminals are listed as interrupted.
 
-## Research, Canvas and Notes
-
-**Research** saves investigations in the project library. Ask a question, compare options, check a claim, or review literature. Quick starts with 5 minutes, 12 source attempts and 3 model calls. Thorough starts with 20 minutes, 40 source attempts and 10 calls and can follow leads from its first results. You can change these limits, draft or edit an outline, specify criteria, and choose a brief, timeline or matrix. Parallel research uses part of the Thorough call allowance to review independent questions.
-
-Choose **Public web**, **Project sources**, or **Both**. Public search uses your question, outline and steering text, so leave private details out of these fields on web runs. Selected file, note and collection passages stay out of the public query planner. The conversation’s model receives sources allowed at its processing destination. Notes are available to local models. Reports and exports inherit the restrictions of their source material. Project-only investigations work with web search off. Research uses a saved Ollama or managed API conversation.
-
-For web research you can enter URLs, prefer or limit sites, and request recent results. Date filtering depends on the search provider. A public literature review also searches Crossref when its domain is allowed. Bibliographic records lead to source reads. Thorough can follow reference DOIs. Pages, PDFs, selected files and tables supply cited passages. Failed reads, duplicate content, partial extraction, publication dates when available, and retrieval dates are recorded separately.
-
-Open a report in Research or use **Read** on its conversation card. Select a citation to inspect the saved passage and its location. Findings distinguish a citation from a checked quotation or a model assessment of support. Ask follow-up questions about the saved evidence or continue the investigation to gather more. Excluding a source flags affected findings until you rewrite. Revisions keep their own evidence.
-
-**Pause** saves the remaining work. **Finish now** saves an early report from the collected evidence. **Continue** grants another bounded period of work. Rename, pin, archive and reopen investigations across conversations in the same project. Save a finding to Notes or export a conversation file as Markdown, CSV, BibTeX or JSON. Markdown exports include linked passages so readers can check quotations outside the app. **Refresh** rechecks sources and compares the findings with the previous revision. On desktop, choose a refresh interval to monitor an investigation while the broker is running. Archiving disables its schedule.
-
-![A research report with its answer, citations and sources](../screenshots/research-report.png)
-
-**Canvas** shows an HTML or SVG file from a Workbench folder in an isolated browser preview (Chrome or Chromium must be installed). You can click and type in it, read its console, resize it to phone width, take screenshots, export it, and leave notes on an element; a note says which version of the page it was made on. The page cannot reach the network or PAL.
-
-**Media** keeps an audio or video file with the conversation and shows its time-coded transcript beside it. Search it, correct lines as a new version, ask about the part you select, make a clip of up to 15 minutes, export SubRip or WebVTT subtitles, and translate them with their times. A time cited in a reply opens the recording there. Playing needs `qt6-multimedia`; the transcript works without it. Only the first hour of a recording is transcribed.
-
-**Notes** opens the current project’s scratchpad. Use **New note** (+) to start a separate note or **Library** to find one across conversations and projects. Open the note’s **…** menu to rename or delete it. Edits autosave with revision checks. **Copy note** copies the whole note to the clipboard. Select a passage to use **Copy selection** instead. The **Daybook** groups conversations, finished runs, research and note edits by local date.
-
-## Accounts
-
-**Settings › Connections › Accounts** connects GitHub, Google and Microsoft with apps you register at each service; PAL ships none. Sign in through the browser, with a short code (also from the phone, except Google), or with a GitHub token. The **Accounts** tab then shows the agenda, mail, files and repositories.
-
-- **Use in this conversation** keeps a message, file or issue as a conversation file, with its own processing choice.
-- Everything written (an event, a message, a file version, an issue, a comment) is a draft first, shown in full under **Drafts** and sent by its own button, once. If an answer is lost, PAL looks at the service before it says what happened.
-- Assistants see an account only if you let them read it, or prepare changes for you to send, for the projects and kinds of model you choose. No permission bypass sends a draft.
-- Tokens stay in an owner-only file. Nothing read is cached.
-- A routine can deliver its result to an address or issue you name.
-
-![The Accounts pane with an agenda](../screenshots/workbench-accounts.png)
-
-The adapters were tested against local stand-ins for the three services, not against real accounts.
-
 ## Code in a project
 
-**Context › Code in this project** keeps an index on this computer of what a project's TypeScript, JavaScript, C++ and QML declares and calls. Find code by name or by what it does, see what uses it and how sure that is (*possible* and *one of several* are inferred from names), and tie the project's decisions to it. It is off until you choose it for a project. Models on this computer can use it through `code_find` and `code_context`; hosted ones only if you allow it. Switching it off deletes it.
+**Context › Code in this project** keeps an index on this computer of what a project's TypeScript, JavaScript, C++, QML, Java and Kotlin declares and calls. When a limit or an unreadable folder leaves part of a project out, the page says that the index is partial and why. Find code by name or by what it does, see what uses it and how sure that is (*possible* and *one of several* are inferred from names), and tie the project's decisions to it. It is off until you choose it for a project. Models on this computer can use it through `code_find` and `code_context`; hosted ones only if you allow it. Switching it off deletes it.
 
 ## Skills, working setups and specialists
 
@@ -224,9 +179,7 @@ The adapters were tested against local stand-ins for the three services, not aga
 
 **Specialists** (on the same page) are focused helpers a conversation can ask: a code reviewer, a researcher, a document editor and a visual critic, plus your own with their own model, account and instructions. They read only what the conversation passes them, have no tools and cannot approve anything; a document editor's edits arrive as a change set for you to review, only for the files it was given. Each run appears in **Runs** and can be cancelled; two run at a time by default (up to four).
 
-## Translation and table previews
-
-A conversation's model can **translate** a text, or a text file or document it can see, into a language, keeping headings, lists and tables, leaving code as it is and applying a glossary you give. A document's translation is a new file linked to its original, which is never changed. The desktop opens the same from a file's **Translate…**, and a phone from its **Translate** action.
+## Table previews
 
 A CSV or TSV file's **Check the table…** (its menu on the desktop, **Columns** on a phone with full access) shows its rows, each column's inferred type and missing values, a few sample rows and parse problems before you analyze it. Cells that look like formulas stay text.
 
@@ -234,21 +187,15 @@ A CSV or TSV file's **Check the table…** (its menu on the desktop, **Columns**
 
 **Settings › Usage & budgets** shows what each conversation used, from this desktop and your phones: provider-reported tokens where the provider reports them, PAL's estimate where it does not (labeled as an estimate), and unknown where neither exists; subscription CLIs are counted but not priced. A missing price is unknown, never zero. You can set prices, a warning level and a monthly limit for paid API requests; at the limit PAL stops starting new paid turns. A local limit is not a billing cap at the provider.
 
-## Routines on folder changes
-
-A reviewed recipe can run **when files change in a folder** of its conversation's project (Workflows › Schedule). Changes are gathered until the folder has been quiet for the chosen time, then the recipe runs once with the changed names; changes during a run wait for it. A scheduled time can also run once late when PAL was off, if you ask for that. A routine created from a phone is authorized by that phone: revoking it pauses the routine until you resume it here, or **Authorize here** first.
-
 ## Optional packages (Arch)
 
 | Package | Used for | When missing |
 | --- | --- | --- |
 | `gcc` (build time) | the `pal-workspacefs` and `pal-terminal` helpers | Files and Terminal are unavailable |
-| `bubblewrap` | Code Lab, commands, PDF reading in isolation | Code Lab and commands are unavailable; PDFs are read without isolation |
+| `bubblewrap` | Code Lab, commands, Gradle runs, PDF reading in isolation | Code Lab, commands and Gradle runs are unavailable; PDFs are read without isolation |
 | `ripgrep` | regular-expression search | literal search still works |
 | `poppler` | PDF text | PDFs report that poppler is needed |
 | `tesseract`, `tesseract-data-eng` (and other languages) | OCR | OCR reports it is not installed |
 | `python` (with `numpy`, `matplotlib` for charts) | Code Lab | Code Lab is unavailable |
-| `ffmpeg`, whisper.cpp | transcription, clips and conversion of recordings | transcription and clips are unavailable |
-| `qt6-multimedia` with `qt6-multimedia-ffmpeg` | playing recordings beside their transcript | recordings are not played; the transcript stays usable |
 
-No browser engine is required for files: an HTML file shows its source and nothing in it runs. **Canvas** shows a page in headless Chrome or Chromium when one is installed.
+No browser engine is required: an HTML file shows its source and nothing in it runs.

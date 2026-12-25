@@ -1,6 +1,6 @@
 # Conversation states and outcomes
 
-One table for the desktop and the phone. The broker owns the state (`Session.status` and `Session.activity` in `broker/types.ts`); both clients only present it. Where a label differs between the two, the difference is deliberate and stated. Checked by `tests/portrait-state.test.ts`, `tests/activity-labels.test.ts`, the Android `PortraitStateTest`, `InteractionStateTest` and `ConversationContentTest`.
+One table for the desktop and the phone. The broker owns the state (`Session.status` and `Session.activity` in `broker/types.ts`); both clients only present it. Where a label differs between the two, the difference is deliberate and stated. Checked by `tests/activity-labels.test.ts` and the Android `PortraitStateTest`, `InteractionStateTest` and `ConversationContentTest`.
 
 ## Session states
 

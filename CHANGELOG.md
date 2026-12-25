@@ -1,8 +1,53 @@
 # Changelog
 
-Notable changes to PAL, the desktop application and its broker, and to PAL Mobile, its Android companion. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The desktop version is set in `package.json` and the phone's in `mobile/android/app/build.gradle.kts`. Development phone builds use `mobile-dev-vX.Y.Z` tags and stable builds use `mobile-vX.Y.Z` tags, whose GitHub release notes come from [docs/mobile/RELEASE-NOTES.md](docs/mobile/RELEASE-NOTES.md); [docs/mobile/RELEASES.md](docs/mobile/RELEASES.md) describes that process.
+Notable changes to PAL, the desktop application and its broker, and to PAL Mobile, its Android companion. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The desktop version is set in `package.json` and the phone's in `mobile/android/app/build.gradle.kts`. Development phone builds use `mobile-dev-vX.Y.Z` tags and stable builds use `mobile-vX.Y.Z` tags, whose GitHub release notes come from docs/mobile/RELEASE-NOTES.md; docs/mobile/RELEASES.md describes that process.
 
 ## [Unreleased]
+
+PAL for Minecraft after 0.1.0. Entries from 2.1.0 down are the history of the original PAL and describe features this edition does not have; [docs/CAPABILITIES.md](docs/CAPABILITIES.md) lists what it does have. The numbers in brackets refer to the audit of December 2026.
+
+### Added
+
+- **Checks for mods and packs.** One catalog for the desktop, the phone, conversations, MCP clients and the new `pal-mc mc` command: module and dependency map, optional mods with mixins and access rules, comparison of two editions, content review and tracing, run diagnosis, Spark profiles, release review and Gradle plans (MC-01, MC-02, MC-04 to MC-08). They read files, run no project code and need no AI model. [Guide](docs/MINECRAFT.md)
+- **Gradle runs with receipts (MC-03).** A reviewed run works on a disposable copy in a sandbox, without network unless allowed, and records inputs, outcome, tests, compiler errors and the hashes of its JARs. A receipt is what makes “this JAR is this source” certain. Generated files come back as a change to review.
+- **Releases (MC-08).** Notes from an exact commit range, with the commits behind each line; checks of each JAR; and publishing to CurseForge, Modrinth and GitHub from the desktop, one reviewed request per service. A lost answer is *unknown* and is looked up, never sent again by itself. The adapters have only been tested against local stand-ins.
+- **Five questions with one next step (MC-09)**, from “Is my fix actually installed?” to “What can I ship?”. They can be saved as recipes whose targets are fixed.
+- **Read the log after each run**, an opt-in per linked instance.
+- **Reports** can be paged, compared with the previous answer and read again without the index. A finding can be marked intended until its evidence changes.
+- **`pal-mc mc`** runs the checks from a terminal and prints JSON with a status and an exit code (PAL-066).
+- Java and Kotlin in the code index, which now says when it is partial and why (PAL-054).
+- A budget for model downloads, and an answer about whether one really completed (PAL-035).
+
+### Changed
+
+- **Sharing is part of the link.** Each linked target says whether its reports stay on this computer, may go to your own server, or to hosted services. When a target is reached in several ways the strictest choice counts, on every surface and again at every send (PAL-002, PAL-003, PAL-053). Links made earlier keep the choice they had.
+- **Evidence is attached by reference.** The message holds the report's ID, not its text, so a conversation that later moves to another provider is checked again (PAL-003).
+- **Parity answers for the mod you asked about**, and keeps source, build, installed file, loaded mod and tested mod apart. A mention in a log no longer counts as loaded (PAL-007, PAL-008, PAL-016, PAL-065).
+- **Resource lookup names a winner only when the order is known.** Disabled packs, ties, archives, data packs, tags and broken JSON are told apart (PAL-009 to PAL-012, PAL-048).
+- **Backups use format 2.** The preview says exactly what a restore keeps, resets and leaves out. Backups in format 1 can still be restored (PAL-028, PAL-029).
+- **Commands on this computer** start with a small, listed environment instead of everything PAL was started with, so account keys no longer reach them (PAL-059). The approval shows the whole command (PAL-006).
+- **`.palignore`** means the same everywhere, may be in any folder and can only hide. Lines starting with `!` are no longer used (PAL-055).
+- Reviewed previews of recipes expire, and their prompt text is deleted (PAL-056).
+- The profile is saved field by field, so a phone or a second window no longer removes settings it does not know (PAL-026, PAL-027).
+- `node broker/cli.ts` refuses arguments and Minecraft calls it cannot pass on; `pal-mc mc` takes them (PAL-066).
+- The documents describe this edition: features that were removed are gone from the guides, and older reports are marked as history. `docs/CAPABILITIES.md` is generated from the code and checked by `npm test` (PAL-067).
+
+### Fixed
+
+- **Files.** A trash move whose answer was lost keeps the remaining copy and is settled later, instead of deleting it (PAL-001). A permission change now stops edits that were already waiting, and two folders that are the same place on disk share one lock (PAL-030, PAL-031). World data has its own protection in file changes (PAL-032). Names and Git paths are kept byte for byte (PAL-063).
+- **Reading.** Archives are read within a fixed budget, and descendants of an approved folder are confined to it (PAL-004, PAL-005, PAL-046, PAL-049). An unreadable JAR or folder makes a result partial instead of vanishing (PAL-047).
+- **Privacy.** Logs and Git remotes are cleaned before a model or phone sees them; a refused call no longer names the path it refused (PAL-017, PAL-018).
+- **Recognition.** Launcher folders, loader versions, Gradle conventions and dependency tables are read the same way wherever they are used (PAL-013 to PAL-015, PAL-037, PAL-050).
+- **Turning off and unlinking** remove what was derived, and say so when something could not be removed (PAL-019). Cancelling a check ends its work, and a replaced worker cannot answer for the new one (PAL-020, PAL-021). Broker and phone messages stay within their size limits (PAL-022, PAL-044, PAL-052).
+- **Read-only means read-only** for recipes and for the Git calls behind a check; the release recipe can name the commit range it promises (PAL-023 to PAL-025).
+- **Commands.** A run whose processes survived is *unconfirmed*, not successful, and lists of changed files say when they are incomplete (PAL-042, PAL-060).
+- **Desktop and phone.** A changed selection can no longer leave an old result attachable, a failed edit on the phone keeps its draft, and the phone offers only what the desktop has (PAL-038 to PAL-041, PAL-051). The palette's Minecraft entries open their own checks (PAL-064).
+- **Services.** A failing file watcher, a stopped code index or a slow model list no longer affects the others, and a provider's error keeps its own words (PAL-033, PAL-034, PAL-036, PAL-043, PAL-045, PAL-057, PAL-058).
+- CI builds and tests the phone app, checks the contract between phone and desktop, and no longer loses its reports (PAL-062).
+
+### Removed
+
+- The second, unused way to write files, and labels no check could produce (PAL-068, PAL-069).
 
 ## [2.1.0] - 2026-12-22
 
@@ -73,7 +118,7 @@ Notable changes to PAL, the desktop application and its broker, and to PAL Mobil
 
 ### Documentation
 
-- The README is an overview again. Its detail moved to guides: [using PAL](docs/GUIDE.md), [providers](docs/PROVIDERS.md), [memory](docs/memory/README.md), [permissions](docs/PERMISSIONS.md), [avatars](docs/AVATARS.md) and [development](docs/DEVELOPMENT.md).
+- The README is an overview again. Its detail moved to guides: [using PAL](docs/GUIDE.md), [providers](docs/PROVIDERS.md), [memory](docs/memory/README.md), [permissions](docs/PERMISSIONS.md), avatars (`AVATARS.md`) and [development](docs/DEVELOPMENT.md).
 - All screenshots were retaken from 2.0.2. The gallery now also shows the Workbench, Research, documents, connected accounts, the model list, the clock, the newer Settings pages and the phone. `tools/screenshots/run.sh --phone` takes the phone images.
 
 ## [2.0.2] - 2026-11-24
@@ -201,7 +246,7 @@ Notable changes to PAL, the desktop application and its broker, and to PAL Mobil
 
 ## [0.1.5] - 2026-11-20
 
-This desktop release includes the PAL Mobile compatibility work first published in the 0.1.4 development snapshot, plus the redesigned 0.1.5 Android interface and cross-device draft reconciliation. The phone side is published through the separate `mobile-dev-v0.1.5` development channel and updates existing `.debug` development installs. Stable mobile signing and publication remain separate and require the permanent release key and the evidence in [docs/mobile/TESTING.md](docs/mobile/TESTING.md).
+This desktop release includes the PAL Mobile compatibility work first published in the 0.1.4 development snapshot, plus the redesigned 0.1.5 Android interface and cross-device draft reconciliation. The phone side is published through the separate `mobile-dev-v0.1.5` development channel and updates existing `.debug` development installs. Stable mobile signing and publication remain separate and require the permanent release key and the evidence in docs/mobile/TESTING.md.
 
 ### Added
 
@@ -234,7 +279,7 @@ The Workbench: files, images and analysis for Ollama and API conversations, buil
 
 Repository remediation adds revision-safe policy commits, cancellable turn preparation, consent-bound private context, journaled collection ingestion, complete bounded operation review, process-group cleanup, byte-bounded desktop hydration, and Android stale-response fencing. Zod is pinned to 4.6.7. See [implementation and remaining gates](docs/remediation-2026-11-17.md); exhaustive audit and release validation are not complete.
 
-The desktop and mobile review, implemented in October 2026 as work packages W01–W16. Finding IDs F01–F18 are the review's; [docs/REVIEW-VALIDATION.md](docs/REVIEW-VALIDATION.md) records the commit, tests and evidence for each, and [docs/FEATURE-MATRIX.md](docs/FEATURE-MATRIX.md) shows what the phone and the desktop each offer. The phone build from this source has not been published; a stable phone release still needs the device gates in [docs/mobile/TESTING.md](docs/mobile/TESTING.md).
+The desktop and mobile review, implemented in October 2026 as work packages W01–W16. Finding IDs F01–F18 are the review's; [docs/REVIEW-VALIDATION.md](docs/REVIEW-VALIDATION.md) records the commit, tests and evidence for each, and [docs/FEATURE-MATRIX.md](docs/FEATURE-MATRIX.md) shows what the phone and the desktop each offer. The phone build from this source has not been published; a stable phone release still needs the device gates in docs/mobile/TESTING.md.
 
 ### Added
 
