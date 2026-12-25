@@ -25,7 +25,7 @@ const transitions: Record<OperationState, OperationState[]> = {
   cancel_requested: ['cancelled', 'unknown', 'completed', 'failed'],
   completed: [], failed: [], cancelled: [], declined: [], expired: [], interrupted: [], unknown: ['completed', 'failed'],
 };
-export type OperationKind = 'video.generate' | 'music.generate' | 'image.generate' | 'image.edit' | 'image.transform' | 'vision.analyze' | 'ocr' | 'extraction' | 'codelab.run' | 'command.run' | 'command.host' | 'specialist.run' | 'export';
+export type OperationKind = 'video.generate' | 'music.generate' | 'image.generate' | 'image.edit' | 'image.transform' | 'vision.analyze' | 'ocr' | 'extraction' | 'codelab.run' | 'command.run' | 'command.host' | 'specialist.run' | 'export' | 'release.publish';
 export type Operation = {
   id: string; sessionId: string; turnId?: string; parentId?: string; groupId?: string;
   kind: OperationKind; origin: 'model' | 'user' | 'schedule'; label: string;

@@ -40,6 +40,22 @@ async function ollama(t: any) {
 }
 async function settled(core: Core) { for (let index = 0; index < 200 && !core.localModels.job?.done; index++) await new Promise(resolve => setTimeout(resolve, 10)); }
 
+test('PAL-035: a pull succeeds only when Ollama says so, and says why it did not', async t => {
+  const answers: Record<string, (res: any) => void> = {
+    whole: res => res.end('{"status":"pulling manifest"}\n{"status":"success"}'), empty: res => res.end(), truncated: res => res.end('{"status":"downloading","total":100,"completed":40}\n'),
+    torn: res => res.end('{"status":"downloading"}\n{"status":"succ'), late: res => res.end('{"status":"downloading"}\n{"error":"no space left on device"}'), split: res => { const bytes = Buffer.from('{"error":"größe"}'); res.write(bytes.subarray(0, 13)); setTimeout(() => res.end(bytes.subarray(13)), 20); },
+    endless: res => { res.write('x'.repeat(70_000)); }, stalled: res => { res.write('{"status":"verifying sha256 digest"}\n'); }, silent: () => {}, slow: res => { const timer = setInterval(() => res.write('{"status":"downloading"}\n'), 20); res.on('close', () => clearInterval(timer)); }, refused: res => { res.statusCode = 500; res.end('{}'); },
+  };
+  let open = 0; const server = createServer((req, res) => { let body = ''; req.on('data', chunk => body += chunk); req.on('end', () => { if (req.url !== '/api/pull') { res.end('{"models":[]}'); return; } open++; res.on('close', () => open--); answers[JSON.parse(body).model](res); }); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve)); const dir = await mkdtemp(join(tmpdir(), 'pal-local-models-')), core = new Core(new Store(dir), () => ({ async send() {}, async interrupt() {}, async close() {} }));
+  t.after(async () => { server.closeAllConnections(); server.close(); await core.close(); await rm(dir, { recursive: true, force: true }); }); await core.updateSettings({ ollama: { host: `http://127.0.0.1:${(server.address() as any).port}` } });
+  const pull = async (model: string, more = {}) => { await core.rpc('models.pull', { model, ...more }); await settled(core); const { status, error } = core.snapshot().modelPull!; await core.rpc('models.dismissPull', {}); return `${status} ${error}`.trim(); };
+  assert.equal(await pull('whole'), 'success'); for (const name of ['empty', 'truncated']) assert.match(await pull(name), /^failed The connection to Ollama ended before/, name); assert.match(await pull('torn'), /^failed .*cannot read/); assert.match(await pull('late'), /^failed no space left/); assert.match(await pull('split'), /^failed größe/);
+  assert.match(await pull('endless'), /^failed .*too long/); const brief = 0.2 / 60; assert.match(await pull('stalled', { idleMinutes: brief }), /^failed Ollama sent nothing for/); assert.match(await pull('silent', { idleMinutes: brief }), /^failed Ollama sent nothing for/); assert.match(await pull('slow', { idleMinutes: brief, totalHours: 0.3 / 3600 }), /^failed The download took longer/); assert.match(await pull('refused'), /^failed .*500/);
+  await core.rpc('models.pull', { model: 'slow' }); setTimeout(() => void core.rpc('models.cancelPull', {}), 60); await settled(core); assert.equal(core.snapshot().modelPull!.status, 'cancelled'); await assert.rejects(core.rpc('models.pull', { model: 'whole', idleMinutes: -1 }), /Choose up to/);
+  for (let i = 0; i < 100 && open; i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(open, 0, 'no answer is left open');
+});
+
 test('M09 lists models with what uses them, pulls one at a time with progress, and cancels cleanly', async t => {
   const fixture = await ollama(t), dir = await mkdtemp(join(tmpdir(), 'pal-local-models-'));
   const core = new Core(new Store(dir), () => ({ async send() {}, async interrupt() {}, async close() {} }));

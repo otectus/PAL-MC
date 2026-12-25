@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { skipWithoutHelper, workbenchFixture } from './fixtures/workbench.ts';
+import { call, skipWithoutHelper, workbenchFixture } from './fixtures/workbench.ts';
 
 test('M7 a Workbench recipe pins typed references: the draft gets the reviewed folder and sends exactly that reference', { skip: skipWithoutHelper }, async t => {
   const f = await workbenchFixture(t, [() => ({ content: '## Overview\nIt is small.\n## Entry points\nsrc/app.ts\n## Next steps\nRead it.' })]);
@@ -46,4 +46,27 @@ test('M7 the project shelf lists shared and pinned files, accepted tasks, other 
   shelf = await f.core.rpc('shelf.get', { sessionId: session.id });
   assert.ok(shelf.artifacts.some((a: any) => a.id === theirs.artifactId && a.shared && !a.here), 'sharing with the project makes it discoverable here');
   assert.equal(f.requests.length, 0, 'listing the shelf sends nothing to any model');
+});
+
+for (const [recipeId, inputs] of [['mc-verify-parity', {}], ['mc-trace-override', { resourceId: 'data/a/recipes/b.json' }], ['mc-release-notes', {}], ['mc-ask-release', {}]] as const) test(`PAL-024: ${recipeId} can only read, in a writable folder with grants and host commands on`, { skip: skipWithoutHelper }, async t => {
+  const calls = [() => call('pal_tools', { add: ['files_propose_changes', 'commands_run', 'host_run', 'operations_cancel', 'git_status'] }), () => call('files_replace_text', { rootId: 'x', path: 'a.txt', edits: [] }), () => call('host_run', { command: 'touch made', purpose: 'x' }), () => ({ content: 'Done.' })];
+  const f = await workbenchFixture(t, calls, { contextWindow: 32768 });
+  await writeFile(join(f.project, 'build.gradle'), "plugins { id 'net.minecraftforge.gradle' }\n"); f.core.minecraft.isMinecraftSessionSync(f.project);
+  const { session, root } = await f.session({ write: true }, { model: 'text-tools:latest' });
+  await f.core.updateSettings({ bypassCliPermissions: true, bypassComputerPermissions: true, profile: 'broad' });
+  const preview = await f.core.rpc('recipes.prepare', { sessionId: session.id, recipeId, inputs }); assert.match(preview.prompt, /only tools that read/);
+  const run = await f.core.rpc('recipes.createDraft', { previewToken: preview.token, reviewed: true }), id = run.session.id;
+  if (!f.core.workbench.roots.list(id).length) await f.core.workbench.roots.add(id, root.path, root.policy);
+  f.core.rpc('session.capabilities', { id, capabilities: { files: true, host: true, analysis: true } });
+  await f.core.send({ id, text: preview.prompt }); await f.finished(id);
+  assert.equal(f.requests.length, 4, f.core.store.session(id).error || '');
+  for (const request of f.requests) for (const tool of request.tools || []) {
+    const spec = f.core.workbench.registry.spec(tool.function.name);
+    if (tool.function.name === 'pal_tools' || /^time_/.test(tool.function.name)) continue;
+    assert.ok(spec ? spec.effects.read && !spec.effects.write && !spec.effects.execute && !spec.effects.network : /^memory_(search|inspect)$/.test(tool.function.name), tool.function.name);
+  }
+  const catalog: any = await f.core.workbench.call(id, 'pal_tools', { add: ['files_propose_changes', 'host_run'] }, new AbortController().signal); assert.deepEqual(catalog.data.notAdded, ['files_propose_changes', 'host_run']);
+  for (const name of ['files_propose_changes', 'host_run', 'commands_run']) assert.equal((await f.core.workbench.call(id, name, {}, new AbortController().signal)).status, 'failed', name);
+  await assert.rejects(readFile(join(f.project, 'made'))); assert.equal(f.core.approvals.size, 0);
+  const propose = f.core.workbench.registry.spec('files_propose_changes')!; assert.equal(f.core.workbench.registry.limit(f.core.store.session(session.id), propose), '', 'the ordinary conversation keeps its tools'); assert.notEqual(f.core.workbench.registry.limit(f.core.store.session(id), propose), '');
 });

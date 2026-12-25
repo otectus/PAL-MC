@@ -6,6 +6,7 @@ import { ollamaHost, ollamaJson, modelRoute } from './ollama.ts';
 import type { ModelRoute } from './ollama.ts';
 import { defaultExtractionModel } from './graph-memory/models.ts';
 import { MemoryService } from './graph-memory/service.ts';
+import type { RootCoverage } from './folder-watch.ts';
 import { predicates } from './graph-memory/contracts.ts';
 import { estimateTokens, informativeTerms } from './graph-memory/ranking.ts';
 import { embeddingPrompts } from './graph-memory/prompts.ts';
@@ -149,7 +150,7 @@ export class Memory {
    * transcript: an item still there is not sent again. Reset by compaction or another provider thread.
    */
   recent = new Map<string, { nativeId: string | null; turns: string[][] }>();
-  status = { state: 'idle', error: '', warning: '', total: 0, saved: 0, documents: 0, embedded: 0, localOnly: 0, pending: 0, embeddingError: '', backups: [] as { created_us: number; from: number | null; to: number | null }[] };
+  status = { state: 'idle', error: '', warning: '', total: 0, saved: 0, documents: 0, embedded: 0, localOnly: 0, pending: 0, embeddingError: '', backups: [] as { created_us: number; from: number | null; to: number | null }[], watching: [] as RootCoverage[] };
   /** Given each permitted observation while workspace history is on (workspace-history.ts). */
   observed: (observation: any, current: any) => void = () => {};
   /** The history policy last read, and who is told when it changes. */
@@ -172,6 +173,7 @@ export class Memory {
       }
       if (event.type === 'workspace_observation') { this.observed(event.observation, event.current); return; }
       if (event.type === 'workspace_policy') { this.historyPolicy = event; this.policyChanged(event); return; }
+      if (event.type === 'collector_coverage') { this.status.watching = event.coverage?.roots || []; this.notify(); return; }
       if (event.type === 'projection_progress') { this.scheduleRefresh(); return; }
       if (event.type === 'worker_restarted') {
         this.setStatus('degraded', 'Memory stopped a request that ran too long and restarted. Replies continue meanwhile.');

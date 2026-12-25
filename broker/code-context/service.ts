@@ -12,46 +12,39 @@ import { constants } from 'node:fs';
 import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { Worker } from 'node:worker_threads';
 import type { Core } from '../core.ts';
 import type { Session } from '../types.ts';
 import { ownerControlled } from '../authority.ts';
 import { isApiProvider } from '../provider-catalog.ts';
 import { routeAllowed, type DestinationPolicy } from '../tools/contracts.ts';
 import { credentialName, excludedDirectories, excludedInside, forbiddenRoot } from '../workspace/policy.ts';
-import { ignored, parseIgnore, type IgnoreRule } from '../ignore-rules.ts';
+import { ignored, ignoreFrom, parseIgnore, type IgnoreRule } from '../ignore-rules.ts';
 import { CodeIndex, type IndexedSymbol, type Relation } from './index.ts';
 import { languageNames, languageOf, type Parsed } from './languages.ts';
+import { Parsers, ParserUnavailable } from './parsers.ts';
 
-export const codeServiceLimits = { files: 6000, fileBytes: 768 * 1024, depth: 24, parseMs: 8000, lookMs: 10_000, waitMs: 2500, excerptLines: 120, excerptChars: 12_000, results: 20, projects: 24, links: 200 };
+export const codeServiceLimits = { files: 6000, fileBytes: 768 * 1024, depth: 24, lookMs: 10_000, waitMs: 2500, excerptLines: 120, excerptChars: 12_000, results: 20, projects: 24, links: 200 };
 export type CodeProject = { enabled: boolean; allowCloud: boolean };
+/** How much of a project the last look reached. `limit` is the file limit when that ended it. */
+export type CodeCoverage = { complete: boolean; unreadable: number; deeper: number; limit: number };
 export type CodeLink = { id: string; decision: string; key: string; name: string; path: string; created: number };
 export type CodeJob = { project: string; processed: number; total: number; started: number; done: boolean; error: string; controller: AbortController };
-type Place = { path: string; line: number; endLine: number; name: string; container: string; kind: string; id: number };
-const place = (symbol: IndexedSymbol): Place => ({ path: symbol.path, line: symbol.line, endLine: symbol.endLine, name: symbol.name, container: symbol.container, kind: symbol.kind, id: symbol.id });
+type Place = { path: string; sourceSet?: string; line: number; endLine: number; name: string; container: string; kind: string; id: number };
+/** The Gradle module and source set a JVM or C++ path lies in, such as common:main or :client. */
+export const sourceSetOf = (path: string) => { const found = /^(?:(.+)\/)?src\/([^/]+)\/(?:java|kotlin|groovy|scala)\//.exec(path); return found ? `${(found[1] || '').replaceAll('/', ':')}:${found[2]}` : ''; };
+const place = (symbol: IndexedSymbol): Place => ({ path: symbol.path, ...(sourceSetOf(symbol.path) ? { sourceSet: sourceSetOf(symbol.path) } : {}), line: symbol.line, endLine: symbol.endLine, name: symbol.name, container: symbol.container, kind: symbol.kind, id: symbol.id });
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 
-/** Parses away from the broker's loop; a file that takes too long is given up, not waited for. */
-class Parser {
-  private worker?: Worker; private next = 1; private waiting = new Map<number, { done: (value: Parsed | undefined) => void; fail: (error: Error) => void; timer: NodeJS.Timeout }>();
-  parse(path: string, text: string): Promise<Parsed | undefined> {
-    const worker = this.worker ||= this.start(), id = this.next++;
-    return new Promise((done, fail) => {
-      const timer = setTimeout(() => { this.waiting.delete(id); this.stop(new Error('It took too long to read')); fail(new Error('It took too long to read')); }, codeServiceLimits.parseMs); timer.unref();
-      this.waiting.set(id, { done, fail, timer }); worker.postMessage({ id, path, text });
-    });
-  }
-  private start() {
-    const worker = new Worker(new URL('./worker.ts', import.meta.url), { resourceLimits: { maxOldGenerationSizeMb: 256 } });
-    worker.on('message', ({ id, parsed, error }) => { const entry = this.waiting.get(id); if (!entry) return; this.waiting.delete(id); clearTimeout(entry.timer); if (error) entry.fail(new Error(error)); else entry.done(parsed); });
-    worker.on('error', error => this.stop(error)); worker.unref(); return worker;
-  }
-  stop(reason = new Error('Stopped')) { const worker = this.worker; this.worker = undefined; void worker?.terminate(); for (const entry of this.waiting.values()) { clearTimeout(entry.timer); entry.fail(reason); } this.waiting.clear(); }
-}
-
 export class CodeContext {
-  core: Core; job?: CodeJob; now = () => Date.now();
-  private opened?: CodeIndex; private parser = new Parser(); private looked = new Map<string, number>(); private running = new Map<string, Promise<void>>(); private closed = false;
+  core: Core; now = () => Date.now();
+  /** What is being read now, one for each project. */
+  readonly jobs = new Map<string, CodeJob>(); readonly parsers = new Parsers();
+  limits = { files: codeServiceLimits.files };
+  /** What the last finished look over each project reached, and how many there were. */
+  private reached = new Map<string, { coverage: CodeCoverage; generation: number }>();
+  /** Why the last look over a project ended early, until one succeeds. */
+  private failed = new Map<string, string>();
+  private opened?: CodeIndex; private looked = new Map<string, number>(); private running = new Map<string, Promise<void>>(); private closed = false;
   constructor(core: Core) { this.core = core; }
   get index() { if (this.closed) throw new Error('PAL is closing'); return this.opened ||= new CodeIndex(join(this.core.store.directory, 'code-index.sqlite')); }
   private projects() { return this.core.store.get<Record<string, CodeProject>>('codeContext', {}); }
@@ -79,40 +72,48 @@ export class CodeContext {
     if (next.enabled && !current.enabled) { const refused = await this.refused(cwd); if (refused) throw new Error(refused); if (Object.values(all).filter(item => item.enabled).length >= codeServiceLimits.projects) throw new Error(`Up to ${codeServiceLimits.projects} projects can be indexed. Switch one off first.`); }
     if (!next.enabled) {
       // Off means gone: the index, and the links that point into it.
-      if (this.job?.project === cwd && !this.job.done) this.job.controller.abort(new Error('Switched off'));
+      this.jobs.get(cwd)?.controller.abort(new Error('Switched off'));
       await this.running.get(cwd)?.catch(() => {});
-      const { [cwd]: _gone, ...rest } = this.projects(); this.saveProjects(rest); this.index.removeProject(cwd); this.saveLinks(cwd, []); this.looked.delete(cwd);
+      const { [cwd]: _gone, ...rest } = this.projects(); this.saveProjects(rest); this.index.removeProject(cwd); this.saveLinks(cwd, []); this.looked.delete(cwd); this.reached.delete(cwd); this.failed.delete(cwd);
     } else { this.saveProjects({ ...this.projects(), [cwd]: next }); if (!current.enabled) void this.refresh(cwd, true).catch(() => {}); }
     this.core.store.activity({ action: 'code.configure', enabled: next.enabled, allowCloud: next.allowCloud, status: 'completed' });
     return this.status({ sessionId: p.sessionId });
   }
   async status(p: { sessionId: string }) {
     const session = this.core.store.session(p.sessionId), cwd = session.cwd, project = this.projects()[cwd] || { enabled: false, allowCloud: false };
-    const job = this.job && this.job.project === cwd && !this.job.done ? { processed: this.job.processed, total: this.job.total } : null;
+    const now = this.jobs.get(cwd), job = now ? { processed: now.processed, total: now.total } : null;
     if (!project.enabled) return { project: cwd, enabled: false, allowCloud: false, refused: session.temporary ? 'A temporary conversation keeps nothing, so its project is not indexed from here.' : await this.refused(cwd), files: 0, symbols: 0, languages: [] as string[], problems: 0, indexed: 0, job: null, offered: '', links: [] as unknown[] };
     const counts = this.index.counts(cwd);
-    return { project: cwd, enabled: true, allowCloud: project.allowCloud, refused: '', files: counts.files, symbols: counts.symbols, languages: counts.languages.map(language => languageNames[language]), problems: counts.problems, indexed: this.looked.get(cwd) || 0, job, offered: session.provider === 'ollama' || isApiProvider(session.provider) ? this.offered(session) : 'Codex, Claude Code and other command-line providers read the project themselves.', links: this.links(cwd).map(link => ({ ...link, missing: !this.index.byKey(cwd, link.key) })) };
+    return { project: cwd, enabled: true, allowCloud: project.allowCloud, refused: '', files: counts.files, symbols: counts.symbols, languages: counts.languages.map(language => languageNames[language]), problems: counts.problems, indexed: this.looked.get(cwd) || 0, partial: this.missing(cwd), generation: this.reached.get(cwd)?.generation || 0, job, offered: session.provider === 'ollama' || isApiProvider(session.provider) ? this.offered(session) : 'Codex, Claude Code and other command-line providers read the project themselves.', links: this.links(cwd).map(link => ({ ...link, missing: !this.index.byKey(cwd, link.key) })) };
   }
-  private async rules(cwd: string): Promise<IgnoreRule[]> {
-    const rules: IgnoreRule[] = [];
-    for (const name of ['.gitignore', '.palignore']) try { const info = await lstat(join(cwd, name)); if (info.isFile()) { const parsed = parseIgnore(await readFile(join(cwd, name), 'utf8')); if (parsed) rules.push(...parsed); else if (name === '.palignore') throw new Error('unreadable'); } } catch (error: any) { if (error?.code !== 'ENOENT' && name === '.palignore') throw new Error('This project’s .palignore could not be read, so none of its code is indexed.'); }
-    return rules;
+  /** What this project leaves out: its .palignore files, and for this index also what Git ignores at its top. */
+  private async rules(cwd: string) {
+    const tree = ignoreFrom(cwd); let git: IgnoreRule[] = [];
+    if (await tree.rules('') === 'all') throw new Error('This project’s .palignore could not be read, so none of its code is indexed.');
+    try { if ((await lstat(join(cwd, '.gitignore'))).isFile()) git = parseIgnore(await readFile(join(cwd, '.gitignore'), 'utf8')) || []; } catch { /* None, or not readable: it only says what is generated. */ }
+    return async (path: string, directory: boolean) => ignored(git, path, directory) || await tree.hides(path, directory);
   }
-  /** Source files of the project: never hidden, generated, ignored, private, or a link. */
+  /** Source files of the project: never hidden, generated, ignored, private, or a link. Says which folders it could not list. */
   private async enumerate(cwd: string, signal: AbortSignal) {
-    const rules = await this.rules(cwd), priv = excludedInside(cwd), found: string[] = [];
+    const hides = await this.rules(cwd), priv = excludedInside(cwd), found: string[] = [], unlisted: string[] = [], coverage: CodeCoverage = { complete: true, unreadable: 0, deeper: 0, limit: 0 };
     const walk = async (folder: string, depth: number): Promise<void> => {
-      if (depth > codeServiceLimits.depth) return;
-      for (const entry of (await readdir(join(cwd, folder), { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (depth > codeServiceLimits.depth) { coverage.deeper++; unlisted.push(folder); return; }
+      let entries; try { entries = await readdir(join(cwd, folder), { withFileTypes: true }); } catch (error: any) { if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') { coverage.unreadable++; unlisted.push(folder); } return; }
+      for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
         signal.throwIfAborted();
-        if (found.length >= codeServiceLimits.files) return;
         if (entry.name.startsWith('.') || entry.isSymbolicLink() || credentialName(entry.name)) continue;
         const path = folder ? folder + '/' + entry.name : entry.name;
-        if (entry.isDirectory()) { if (!excludedDirectories.includes(entry.name) && !priv.some(item => path === item || path.startsWith(item + '/')) && !ignored(rules, path, true)) await walk(path, depth + 1); }
-        else if (entry.isFile() && languageOf(path) && !ignored(rules, path, false)) found.push(path);
+        if (entry.isDirectory()) { if (!excludedDirectories.includes(entry.name) && !priv.some(item => path === item || path.startsWith(item + '/')) && !await hides(path, true)) await walk(path, depth + 1); }
+        else if (entry.isFile() && languageOf(path) && !await hides(path, false)) { if (found.length >= this.limits.files) { coverage.limit = this.limits.files; unlisted.push(''); return; } found.push(path); }
+        if (coverage.limit) return;
       }
     };
-    await walk('', 0); return found;
+    await walk('', 0); coverage.complete = !unlisted.length; return { found, unlisted, coverage, hides };
+  }
+  /** Whether a file that was not met is really gone, when its folder could not be listed. */
+  private async gone(cwd: string, path: string, unlisted: string[], hides: (path: string, directory: boolean) => Promise<boolean>) {
+    if (!unlisted.some(folder => !folder || path.startsWith(folder + '/')) || await hides(path, false)) return true;
+    try { return !(await lstat(join(cwd, path))).isFile(); } catch (error: any) { return error?.code === 'ENOENT' || error?.code === 'ENOTDIR'; }
   }
   /** A file's text as it is now, when it is still an ordinary file inside the project. */
   private async read(cwd: string, path: string): Promise<{ text: string; sha256: string; size: number; mtime: number; problem: string }> {
@@ -128,11 +129,20 @@ export class CodeContext {
     } finally { await handle.close(); }
   }
   /** Brings one file up to date. Answers whether anything about it changed. */
-  private async update(cwd: string, path: string, known = this.index.files(cwd).get(path)): Promise<boolean> {
-    let now; try { now = await this.read(cwd, path); } catch (error: any) { if (known) this.index.remove(cwd, path); return !!known; }
+  private async update(cwd: string, path: string, known = this.index.files(cwd).get(path), signal?: AbortSignal, unread?: Set<string>): Promise<boolean> {
+    let now; try { now = await this.read(cwd, path); } catch (error: any) {
+      // Only a file that is gone, or is a link now, is forgotten. One that cannot be read at the moment is said by whoever asked.
+      if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error?.code)) { unread?.add(path); return false; }
+      if (known) this.index.remove(cwd, path); return !!known;
+    }
     if (known && known.size === now.size && known.sha256 === now.sha256 && known.problem === now.problem) { if (known.mtime !== now.mtime) this.index.touch(cwd, path, now.size, now.mtime); return false; }
     let parsed: Parsed | undefined, problem = now.problem;
-    if (!problem) try { parsed = await this.parser.parse(path, now.text); if (parsed?.truncated) problem = 'Only its first part was read'; } catch (error: any) { problem = String(error?.message || 'It could not be read').slice(0, 120); }
+    if (!problem) try { parsed = await this.parsers.parse(cwd, path, now.text); if (parsed?.truncated) problem = 'Only its first part was read'; }
+    catch (error: any) {
+      // Stopping says nothing about the file: what was known of it stays, and the next look reads it.
+      if (this.closed || !this.enabled(cwd) || signal?.aborted) return false;
+      problem = String(error?.message || 'It could not be read').slice(0, 120); if (error instanceof ParserUnavailable) now = { ...now, sha256: '', mtime: 0 };
+    }
     if (this.closed || !this.enabled(cwd)) return false;
     this.index.replace(cwd, { path, language: languageOf(path)!, sha256: now.sha256, size: now.size, mtime: now.mtime, problem }, parsed);
     return true;
@@ -140,24 +150,27 @@ export class CodeContext {
   /** Looks over the whole project. One at a time for a project; it steps aside while a reply is being written. */
   refresh(cwd: string, background = false): Promise<void> {
     const running = this.running.get(cwd); if (running) return running;
-    const job: CodeJob = { project: cwd, processed: 0, total: 0, started: this.now(), done: false, error: '', controller: new AbortController() }, signal = job.controller.signal;
+    const job: CodeJob = { project: cwd, processed: 0, total: 0, started: this.now(), done: false, error: '', controller: new AbortController() }, signal = job.controller.signal; this.jobs.set(cwd, job);
+    // Only this project's own requests end with it.
+    signal.addEventListener('abort', () => this.parsers.cancel(cwd, signal.reason), { once: true });
     const task = (async () => {
       const listed = this.core.jobs.add('code-index', 'Reading code in ' + cwd.split('/').at(-1), () => job.controller.abort(new Error('Stopped')), () => ({ done: job.processed, total: job.total }));
-      this.job = job; this.core.changed();
+      this.core.changed();
       try {
-        const paths = await this.enumerate(cwd, signal), known = this.index.files(cwd); job.total = paths.length;
+        const { found: paths, unlisted, coverage, hides } = await this.enumerate(cwd, signal), known = this.index.files(cwd); job.total = paths.length;
         for (const path of paths) {
           signal.throwIfAborted(); if (background) await this.core.jobs.yieldToForeground(signal);
           const old = known.get(path); known.delete(path); let same = false;
           if (old) try { const info = await stat(join(cwd, path)); same = info.size === old.size && info.mtimeMs === old.mtime; } catch { /* Gone: update() removes it. */ }
-          if (!same) await this.update(cwd, path, old);
+          if (!same) await this.update(cwd, path, old, signal);
           job.processed++; if (job.processed % 200 === 0) this.core.changed();
         }
         signal.throwIfAborted();
-        for (const path of known.keys()) this.index.remove(cwd, path);
-        this.looked.set(cwd, this.now());
-      } catch (error: any) { job.error = signal.aborted ? '' : String(error?.message || error).slice(0, 300); if (/palignore/.test(job.error)) this.index.removeProject(cwd); throw error; }
-      finally { job.done = true; listed(); this.running.delete(cwd); this.parser.stop(); if (!this.closed) this.core.changed(); }
+        // What was not met is forgotten only where the look really reached.
+        for (const path of known.keys()) { signal.throwIfAborted(); if (await this.gone(cwd, path, unlisted, hides)) this.index.remove(cwd, path); }
+        this.reached.set(cwd, { coverage, generation: (this.reached.get(cwd)?.generation || 0) + 1 }); this.looked.set(cwd, this.now()); this.failed.delete(cwd);
+      } catch (error: any) { job.error = signal.aborted ? '' : String(error?.message || error).slice(0, 300); if (/palignore/.test(job.error)) this.index.removeProject(cwd); if (job.error) this.failed.set(cwd, job.error); throw error; }
+      finally { job.done = true; listed(); this.running.delete(cwd); this.jobs.delete(cwd); if (!this.closed) this.core.changed(); }
     })();
     this.running.set(cwd, task); void task.catch(() => {}); return task;
   }
@@ -168,15 +181,17 @@ export class CodeContext {
     const late = await Promise.race([task.then(() => false, () => false), new Promise<boolean>(done => { timer = setTimeout(() => done(true), codeServiceLimits.waitMs); timer.unref(); })]);
     clearTimeout(timer); return { indexing: late };
   }
-  /** Files an answer rests on, read again when they changed since. Answers whether any did. */
-  private async verify(cwd: string, paths: Iterable<string>): Promise<boolean> {
+  /** Files an answer rests on, compared by their contents. Answers whether any changed, and which cannot be read now. */
+  private async verify(cwd: string, paths: Iterable<string>, unread = new Set<string>()): Promise<boolean> {
     const known = this.index.files(cwd); let changed = false;
-    for (const path of [...new Set(paths)].slice(0, 60)) {
-      const old = known.get(path); let same = false;
-      try { const info = await stat(join(cwd, path)); same = !!old && info.size === old.size && info.mtimeMs === old.mtime; } catch { /* Gone. */ }
-      if (!same && await this.update(cwd, path, old)) changed = true;
-    }
+    for (const path of [...new Set(paths)].slice(0, 60)) if (await this.update(cwd, path, known.get(path), undefined, unread)) changed = true;
     return changed;
+  }
+  /** What an answer may miss, in words, or nothing. */
+  private missing(cwd: string) {
+    const failed = this.failed.get(cwd); if (failed) return failed;
+    const coverage = this.reached.get(cwd)?.coverage; if (!coverage || coverage.complete) return '';
+    return ['Part of this project is not in the index:', [coverage.limit ? `it has more than ${coverage.limit.toLocaleString('en-US')} source files` : '', coverage.unreadable ? `${coverage.unreadable} ${coverage.unreadable === 1 ? 'folder' : 'folders'} could not be read` : '', coverage.deeper ? `${coverage.deeper} ${coverage.deeper === 1 ? 'folder is' : 'folders are'} nested too deeply` : ''].filter(Boolean).join(', ') + '.'].join(' ');
   }
   private project(sessionId: string) {
     const session = this.core.store.session(sessionId);
@@ -187,9 +202,10 @@ export class CodeContext {
     const cwd = this.project(p.sessionId);
     if (typeof p.query !== 'string' || p.query.trim().length < 2 || p.query.length > 500) throw new Error('Ask with 2–500 characters');
     const limit = Math.max(1, Math.min(codeServiceLimits.results, Number(p.limit) || 10)), { indexing } = await this.fresh(cwd);
-    let found = this.index.find(cwd, p.query, limit);
-    if (await this.verify(cwd, found.map(item => item.symbol.path))) found = this.index.find(cwd, p.query, limit);
-    return { query: p.query, indexing, results: found.map(({ symbol, why }) => ({ ...place(symbol), signature: symbol.signature, about: symbol.doc, declaration: symbol.declaration, confidence: symbol.confidence, why })) };
+    const unread = new Set<string>(); let found = this.index.find(cwd, p.query, limit);
+    if (await this.verify(cwd, found.map(item => item.symbol.path), unread)) found = this.index.find(cwd, p.query, limit);
+    const partial = this.missing(cwd);
+    return { query: p.query, indexing, ...(partial ? { partial } : {}), results: found.map(({ symbol, why }) => ({ ...place(symbol), ...(unread.has(symbol.path) ? { unread: 'This file cannot be read now; this is what it said before.' } : {}), signature: symbol.signature, about: symbol.doc, declaration: symbol.declaration, confidence: symbol.confidence, why })) };
   }
   /** One symbol and what is around it, as the files are now. */
   async around(p: { sessionId: string; id?: unknown; name?: unknown; path?: unknown }) {
@@ -213,7 +229,7 @@ export class CodeContext {
     const excerpt = lines.slice(0, codeServiceLimits.excerptLines).join('\n').slice(0, codeServiceLimits.excerptChars);
     const related = (item: Relation) => ({ name: item.name, path: item.path, line: item.line, how: item.how, certainty: item.certainty, ...(item.symbol ? { symbol: place(item.symbol) } : {}), ...(item.candidates ? { candidates: item.candidates } : {}) });
     const key = target.key, linked = this.links(cwd).filter(link => link.key === key);
-    return { symbol: { ...place(target), key, signature: target.signature, about: target.doc, declaration: target.declaration, exported: target.exported, confidence: target.confidence }, indexing,
+    return { symbol: { ...place(target), key, signature: target.signature, about: target.doc, declaration: target.declaration, exported: target.exported, confidence: target.confidence }, indexing, ...(this.missing(cwd) ? { partial: this.missing(cwd) } : {}),
       source: excerpt, sourceCut: excerpt.length < lines.join('\n').length, sha256: now.sha256,
       usedBy: users.used.map(related), tests: users.tests.map(related), uses: uses.uses.map(related), outside: uses.outside, more: users.more,
       imports: this.index.imports(cwd, target.path).slice(0, 60).map(entry => ({ module: entry.module, line: entry.line, path: this.index.resolve(files, target.path, entry.module) || '' })),
@@ -239,5 +255,5 @@ export class CodeContext {
     const id = digest(`${symbol.key}\n${p.decision}`).slice(0, 16); this.saveLinks(cwd, [...links, { id, decision: p.decision, key: symbol.key, name: symbol.name, path: symbol.path, created: this.now() }]); this.core.changed(); return { id };
   }
   unlink(p: { sessionId: string; id: unknown }) { const cwd = this.project(p.sessionId), links = this.links(cwd); this.saveLinks(cwd, links.filter(link => link.id !== p.id)); this.core.changed(); return { removed: links.some(link => link.id === p.id) }; }
-  async close() { this.closed = true; this.job?.controller.abort(new Error('Closing')); await Promise.allSettled([...this.running.values()]); this.parser.stop(); this.opened?.close(); this.opened = undefined; }
+  async close() { this.closed = true; for (const job of this.jobs.values()) job.controller.abort(new Error('Closing')); await Promise.allSettled([...this.running.values()]); this.parsers.close(); this.opened?.close(); this.opened = undefined; }
 }

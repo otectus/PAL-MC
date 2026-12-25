@@ -137,7 +137,12 @@ export class MobileGateway {
   send(peer: Peer, value: unknown) {
     if (peer.socket.readyState !== WebSocket.OPEN) return;
     const data = JSON.stringify(value);
-    if (Buffer.byteLength(data) > 1024 * 1024) { peer.socket.close(4009, 'LIMIT_EXCEEDED'); return; }
+    if (Buffer.byteLength(data) > 1024 * 1024) {
+      // One answer that is too large fails on its own; everything else on this connection goes on.
+      const response = value as { type?: string; id?: string };
+      if (response?.type === 'response' && response.id) { this.send(peer, { v: 1, type: 'response', id: response.id, error: { code: 'LIMIT_EXCEEDED', message: 'This answer is too large for the phone. Ask for less, or open it on the desktop.' } }); return; }
+      peer.socket.close(4009, 'LIMIT_EXCEEDED'); return;
+    }
     if (peer.socket.bufferedAmount + Buffer.byteLength(data) > 8 * 1024 * 1024) { peer.socket.close(4008, 'SLOW_CONSUMER'); return; }
     peer.socket.send(data);
   }

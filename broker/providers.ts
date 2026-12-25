@@ -157,7 +157,8 @@ function imageExtension(bytes:Buffer) {
 /** High-volume Codex notifications PAL never reads; the app-server skips them on PAL's connection. */
 const codexQuietNotifications = ['thread/tokenUsage/updated', 'item/reasoning/textDelta', 'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded',
   'item/commandExecution/outputDelta', 'turn/diff/updated', 'remoteControl/status/changed'];
-const fileChangeDetailLimit = 100000;
+/** The desktop shows a whole change up to this size; a phone is sent to the desktop well before it (router.ts). */
+const fileChangeDetailLimit = 500_000;
 /** A Codex command, terminal-input or managed-network approval, in words a person can judge. */
 function commandApproval(p: any) {
   const command = Array.isArray(p.command) ? p.command.join(' ') : typeof p.command === 'string' ? p.command : '';
@@ -185,11 +186,11 @@ function fileChangeApproval(p: any, item: any) {
   const changes = Array.isArray(item?.changes) ? item.changes : Array.isArray(p.changes) ? p.changes : undefined, lines: string[] = [];
   if (p.reason) lines.push(String(p.reason));
   if (p.grantRoot) lines.push(`Also allows writes under ${p.grantRoot} for the rest of this session.`);
-  if (!changes) return { title: 'Allow file changes?', detail: [...lines, 'Complete file change detail unavailable; review on desktop'].join('\n\n'), complete: false };
+  if (!changes) return { title: 'Allow file changes?', detail: [...lines, 'Codex did not send the full file change, so its detail is unavailable and PAL cannot allow it. Decline it, or continue in the Codex terminal.'].join('\n\n'), complete: false };
   for (const change of changes) lines.push(`${change?.kind?.type || 'update'} ${change?.path}${change?.kind?.move_path ? ' → ' + change.kind.move_path : ''}${change?.diff ? '\n' + change.diff : ''}`);
   const detail = lines.join('\n\n');
   return detail.length <= fileChangeDetailLimit ? { title: 'Allow file changes?', detail, complete: true }
-    : { title: 'Allow file changes?', detail: detail.slice(0, fileChangeDetailLimit) + '\n\n[The rest of this change is too long to show here. Review the files on the desktop.]', complete: false };
+    : { title: 'Allow file changes?', detail: detail.slice(0, fileChangeDetailLimit) + '\n\n[The rest of this change is too long to show, so PAL cannot allow it. Ask Codex for smaller changes, or continue in the Codex terminal.]', complete: false };
 }
 /** PAL's choices, limited to the decisions Codex lists for this request when it lists them. */
 function approvalChoices(available: unknown) {
@@ -367,7 +368,7 @@ export class CodexAdapter implements Adapter {
         } else if (m.method === 'item/commandExecution/requestApproval' || m.method === 'item/fileChange/requestApproval') {
           // The request names its item; a file change's diff is on the item that item/started announced.
           const prompt = m.method === 'item/fileChange/requestApproval' ? fileChangeApproval(p, this.items.get(p.itemId)?.item) : commandApproval(p);
-          answer = await this.hooks.approve({ nativeRequestId:m.id, nativeThreadId:p.threadId, kind: 'provider', title: prompt.title, detail: prompt.detail, remoteAllow: prompt.complete, choices: approvalChoices(p.availableDecisions) });
+          answer = await this.hooks.approve({ nativeRequestId:m.id, nativeThreadId:p.threadId, kind: 'provider', title: prompt.title, detail: prompt.detail, remoteAllow: prompt.complete, fields: { reviewComplete: prompt.complete }, choices: approvalChoices(p.availableDecisions) });
           response = { decision: answer.choice === 'allow' && (!answer.automatic || this.hooks.automaticApprovalValid?.('provider') === true) ? 'accept' : answer.choice === 'cancel' ? 'cancel' : 'decline' };
         } else {
           reply({ id: m.id, error: { code: -32601, message: 'Unsupported approval type; use the CLI to continue' } }); return;

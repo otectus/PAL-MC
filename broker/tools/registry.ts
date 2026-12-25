@@ -46,6 +46,10 @@ export class ToolRegistry {
   private selected = new Map<string, Selection>();
   private refused = new Map<string, string>();
   private invalid = new Map<string, number>();
+  /** A ceiling the conversation's own task sets, such as an inspection recipe; '' when it has none for this tool. */
+  limit: (session: Session, spec: ToolSpec<any>) => string = () => '';
+  /** A tool this conversation cannot do its work without, offered from the first request. */
+  needed: (session: Session, spec: ToolSpec<any>) => boolean = () => false;
   register<Input extends z.ZodType>(spec: ToolSpec<Input>) {
     if (!/^[a-z][a-z0-9_]{2,63}$/.test(spec.name) || this.specs.has(spec.name) || ['pal_tools', 'cere_tools'].includes(spec.name)) throw new Error('Invalid or duplicate tool name ' + spec.name);
     this.specs.set(spec.name, spec);
@@ -58,7 +62,7 @@ export class ToolRegistry {
     for (const spec of this.specs.values()) {
       if (!families.has(spec.family)) continue;
       let reason = '';
-      try { reason = spec.available(session); } catch (error: any) { reason = error?.message || 'Unavailable'; }
+      try { reason = this.limit(session, spec) || spec.available(session); } catch (error: any) { reason = error?.message || 'Unavailable'; }
       if (reason) unavailable.push({ name: spec.name, family: spec.family, reason }); else usable.push(spec);
     }
     return { usable, unavailable };
@@ -73,7 +77,7 @@ export class ToolRegistry {
     const { usable } = this.availability(session, families);
     if (!usable.length) return [];
     const chosen = this.selection(session).names;
-    const offered = usable.filter(spec => spec.core || chosen.has(spec.name));
+    const offered = usable.filter(spec => spec.core || chosen.has(spec.name) || this.needed(session, spec));
     const tools = offered.map(spec => ({ type: 'function' as const, function: { name: spec.name, description: spec.description, parameters: providerSchema(spec.input) } }));
     if (offered.length < usable.length) tools.push({ type: 'function', function: { name: 'pal_tools', description: 'List more Workbench tools available in this conversation, or add some of them to your next request. Adding a tool grants nothing new; it only makes an already-permitted tool callable.',
       parameters: providerSchema(z.strictObject({ add: z.array(z.string().max(64)).max(8).optional().describe('Names of listed tools to make callable in your next request') })) } });
@@ -85,7 +89,7 @@ export class ToolRegistry {
     if (name === 'pal_tools' || name === 'cere_tools') return this.catalog(session, families, args);
     const spec = this.specs.get(name);
     if (!spec || !families.has(spec.family)) return failed('not_offered', 'This tool is not available in this conversation.', 'never');
-    const reason = spec.available(session);
+    const reason = this.limit(session, spec) || spec.available(session);
     if (reason) return failed('unavailable', reason, 'never');
     const key = `${session.id}\n${turnId}\n${name}`;
     if ((this.invalid.get(key) || 0) >= invalidLimit) return failed('invalid_arguments', `The arguments for ${name} were invalid ${invalidLimit} times this turn. Stop calling it; tell the user what you were trying to do so they can do it from the Workbench.`, 'never');
@@ -113,7 +117,7 @@ export class ToolRegistry {
     const added: string[] = [], unknown: string[] = [];
     for (const name of parsed.data.add || []) { if (usable.some(spec => spec.name === name && !spec.core)) { chosen.add(name); added.push(name); } else unknown.push(name); }
     return completed(added.length ? `Added ${added.join(', ')} to your next request.` : 'Workbench tools available in this conversation.', {
-      tools: usable.map(spec => ({ name: spec.name, offered: !!spec.core || chosen.has(spec.name), description: spec.description.split('. ')[0].slice(0, 160) })),
+      tools: usable.map(spec => ({ name: spec.name, offered: !!spec.core || chosen.has(spec.name) || this.needed(session, spec), description: spec.description.split('. ')[0].slice(0, 160) })),
       ...(unavailable.length ? { unavailable: unavailable.slice(0, 20) } : {}), ...(unknown.length ? { notAdded: unknown } : {}),
     });
   }

@@ -90,9 +90,36 @@ export class Store {
       CREATE INDEX IF NOT EXISTS sessions_order ON sessions(json_extract(data,'$.updated') DESC,id DESC);
       CREATE INDEX IF NOT EXISTS sessions_folder ON sessions(json_extract(data,'$.folderId'));
       CREATE INDEX IF NOT EXISTS sessions_project ON sessions(json_extract(data,'$.cwd'));`);
+    this.migrateMinecraftLinks();
     this.migrateWorkbench();
     this.migrateIdentity();
     this.compactFreedSpace(existed);
+  }
+
+  /**
+   * Minecraft links: identities as text (an inode can exceed what a JavaScript or SQLite number keeps exactly), the
+   * source folder's own identity, a revision, and one link per source and target. The numeric columns stay for older
+   * versions. A legacy identity that may already have lost precision is left empty, which asks for a new link.
+   */
+  private migrateMinecraftLinks() {
+    const columns = new Set(this.db.prepare('PRAGMA table_info(mc_links)').all().map(row => String(row.name)));
+    this.transaction(() => {
+      for (const [name, type] of [['dev_id', 'TEXT'], ['ino_id', 'TEXT'], ['source_dev', 'TEXT'], ['source_ino', 'TEXT'], ['revision', 'INTEGER NOT NULL DEFAULT 1']] as const)
+        if (!columns.has(name)) this.db.exec(`ALTER TABLE mc_links ADD COLUMN ${name} ${type}`);
+      const exact = (column: string) => `CASE WHEN typeof(${column})='integer' AND ${column} BETWEEN 0 AND 9007199254740991 THEN CAST(${column} AS TEXT) ELSE '' END`;
+      this.db.exec(`UPDATE mc_links SET dev_id=${exact('dev')},ino_id=${exact('ino')} WHERE dev_id IS NULL OR ino_id IS NULL`);
+      // Two rows for one pair could only come from a race; the newest is kept.
+      this.db.exec(`DELETE FROM mc_links WHERE rowid NOT IN (SELECT rowid FROM (SELECT rowid, row_number() OVER (PARTITION BY source_cwd,target_path ORDER BY updated DESC, rowid DESC) AS place FROM mc_links) WHERE place=1)`);
+      this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS mc_links_pair ON mc_links(source_cwd,target_path);
+        CREATE TABLE IF NOT EXISTS mc_selections (source_cwd TEXT PRIMARY KEY, link_id TEXT NOT NULL, updated INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS mc_cleanup (path TEXT PRIMARY KEY, requested INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, problem TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS mc_evidence (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, created INTEGER NOT NULL, bytes INTEGER NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS mc_evidence_session ON mc_evidence(session_id,created);
+        CREATE TABLE IF NOT EXISTS mc_pins (project TEXT NOT NULL, operation TEXT NOT NULL, fingerprint TEXT NOT NULL, rule TEXT NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(project,operation,fingerprint));
+        CREATE TABLE IF NOT EXISTS mc_receipts (id TEXT PRIMARY KEY, project TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL, bytes INTEGER NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS mc_receipts_project ON mc_receipts(project,created);
+        CREATE TABLE IF NOT EXISTS mc_release (project TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, updated INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(project,kind,key));`);
+    });
   }
 
   /**
@@ -196,6 +223,7 @@ export class Store {
     this.transaction(() => {
       this.db.prepare('DELETE FROM messages WHERE session_id=?').run(id);
       this.db.prepare('DELETE FROM message_bookmarks WHERE session_id=?').run(id);
+      this.db.prepare('DELETE FROM mc_evidence WHERE session_id=?').run(id);
       for (const prefix of ['submission:','sendQueue:','sendQueueDispatch:','ollama:','api:','link:','workflow-run:','recalled:','recall-outcomes:','turn-plan:','temporal:','temporal-active:']) this.db.prepare('DELETE FROM meta WHERE key=?').run(prefix + id);
       if (!Number(this.db.prepare('DELETE FROM sessions WHERE id=?').run(id).changes)) throw new Error('Session no longer exists');
     });

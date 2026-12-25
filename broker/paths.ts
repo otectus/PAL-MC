@@ -1,6 +1,8 @@
 import { homedir, tmpdir } from 'node:os';
-import { basename, delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { mkdirSync, chmodSync, lstatSync, readlinkSync, existsSync } from 'node:fs';
+/** Whether child is parent or lies beneath it, by whole path segments: `..notes` is an ordinary name. */
+export const isInside = (parent: string, child: string) => { const rel = relative(parent, child); return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel); };
 /** PAL_MC_* is canonical for PALForMC; PAL_* remains supported for explicit overrides and test harnesses. */
 export function palEnv(name: string, env: NodeJS.ProcessEnv = process.env) {
   return env[`PAL_MC_${name}`] ?? env[`PAL_${name}`];

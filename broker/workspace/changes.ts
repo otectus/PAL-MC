@@ -15,15 +15,18 @@
  * Nothing is retried or replayed after a stop or a restart.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { writeDurable } from '../durable.ts';
 import { privateDir } from '../paths.ts';
-import { lineDiff, proposalLimits } from '../file-proposals.ts';
+import { lineDiff, proposalLimits } from '../text-diff.ts';
 import type { Store } from '../store.ts';
 import { workspaceLimits } from '../tools/contracts.ts';
 import { rootArgs, run, WorkspaceError, type RootHandle } from './fsclient.ts';
 import { readable, readText, statPath } from './files.ts';
-import { baseName, credentialName, normalizePath, parentPath } from './policy.ts';
+import { PathLocks } from './locks.ts';
+import { baseName, credentialName, excludedInside, normalizePath, parentPath } from './policy.ts';
+import { enclosingInstance, enclosingWorld, manifestHoldsWorld, worldRefusal } from './protected.ts';
 import type { WorkspaceRoot, WorkspaceRoots } from './roots.ts';
 
 export type OperationInput =
@@ -44,6 +47,8 @@ export type StagedOperation = {
   staged?: { sha256: string; bytes: number };
   mode?: number;
   trashId?: string;
+  /** Inside a live game or server folder: reviewed on its own, and never covered by a standing edit permission. */
+  live?: boolean;
   /** An export's source: the artifact version whose verified bytes are written. */
   artifact?: { artifactId: string; versionId: string };
   dependsOn: number[];
@@ -56,35 +61,38 @@ export type ChangeSet = {
   roots: { id: string; revision: number }[]; digest: string; reviewVersion: 1; complete: boolean; incompleteReason?: string;
   totals: { operations: number; files: number; bytes: number }; undoOf?: string; decidedBy?: 'user' | 'grant'; finished?: number;
 };
-type Lock = { key: string; release: () => void };
-const locks = new Map<string, Promise<void>>();
-/** PAL's own commits are serialized per path; keys are taken in sorted order so two change sets never deadlock. */
-async function acquire(keys: string[]): Promise<Lock[]> {
-  const held: Lock[] = [];
-  for (const key of [...new Set(keys)].sort()) {
-    const previous = locks.get(key) || Promise.resolve();
-    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
-    const current = previous.then(() => gate); locks.set(key, current);
-    await previous;
-    held.push({ key, release: () => { release(); if (locks.get(key) === current) locks.delete(key); } });
-  }
-  return held;
-}
 const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const stableJson = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 const fail = (code: string, message: string) => new WorkspaceError(code, message);
 
+/**
+ * One trashed item. The record is durable before the move is dispatched and always says what is known:
+ * `trashing` and `restoring` mean a move was started and not confirmed; `duplicate` means a verified copy is in
+ * the trash while the original is still in place. Only confirmed items can be deleted for good.
+ */
+export type TrashRecord = {
+  id: string; sessionId: string; changeSetId: string; rootId: string; rootPath: string; rootDev?: string; rootIno?: string; path: string; type: 'file' | 'directory';
+  sha256?: string; ino?: string; manifest?: { digest: string }; at: number; state: 'trashing' | 'trashed' | 'duplicate' | 'restoring' | 'restored'; copied?: boolean;
+  restoredTo?: string; restoredAt?: number; restore?: { rootPath: string; rootDev: string; rootIno: string; path: string };
+};
+const manifestLine = (entry: any) => `${entry.type === 'directory' ? 'd' : 'f'} ${entry.path} ${entry.type === 'file' ? entry.size : ''}`;
+const manifestDigest = (entries: any[]) => sha256(entries.map(manifestLine).join('\n'));
 /** Removes a staged area or backup set without following links. */
 async function remove(path: string) { await rm(path, { recursive: true, force: true }).catch(() => {}); }
 
 export class ChangeSets {
   store: Store; roots: WorkspaceRoots; directory: string;
+  /** PAL's own file changes, serialized by physical location across every conversation and folder. */
+  readonly locks = new PathLocks();
+  renameTimeoutMs = 30_000;
   /** Called after a commit with the absolute paths that changed, for results and stale-check tracking. */
   observed: (sessionId: string, set: ChangeSet, paths: string[]) => void = () => {};
   /** Resolves an artifact version the conversation may use, for exports; set by the Workbench. */
   artifactBytes: (sessionId: string, artifactId: unknown, versionId: unknown) => Promise<{ version: { name: string; mime: string; sha256: string; bytes: number; versionId: string; artifactId: string }; data: Buffer }> = () => Promise.reject(new Error('Exports are unavailable'));
   exported: (sessionId: string, artifactId: string, versionId: string, destination: string) => void = () => {};
   changed: () => void = () => {};
+  /** Why an existing file must stay as it is, or ''; the Minecraft service answers for installed mods. */
+  protectedFile: (path: string) => Promise<string> = async () => '';
   constructor(store: Store, roots: WorkspaceRoots) { this.store = store; this.roots = roots; this.directory = join(store.directory, 'workspace'); }
   private area(name: string) { return privateDir(join(this.directory, name)); }
   private save(set: ChangeSet, operations?: StagedOperation[]) {
@@ -127,6 +135,19 @@ export class ChangeSets {
     readable(root, rel);
     if (credentialName(baseName(rel))) throw fail('credential', 'PAL does not create or change credential files');
     return rel;
+  }
+  /**
+   * What an operation may not touch, checked when it is proposed and again right before it runs: anything in a
+   * Minecraft world, a folder that holds one, and a folder that holds PAL's or the user's private locations.
+   */
+  private async guard(sessionId: string, operation: Pick<StagedOperation, 'kind' | 'rootId' | 'path' | 'fromRootId' | 'from'>) {
+    const root = this.roots.get(sessionId, operation.rootId), target = join(root.path, operation.path);
+    const leaving = operation.kind === 'move' ? { root: this.roots.get(sessionId, operation.fromRootId!), rel: operation.from! } : operation.kind === 'trash' || operation.kind === 'remove_folder' ? { root, rel: operation.path } : null;
+    if (await enclosingWorld(target)) throw worldRefusal(operation.path);
+    for (const path of [target, ...(operation.kind === 'move' ? [join(leaving!.root.path, leaving!.rel)] : [])]) { const reason = await this.protectedFile(path); if (reason) throw fail('protected-mod', reason); }
+    if (!leaving) return;
+    if (operation.kind === 'move' && await enclosingWorld(join(leaving.root.path, leaving.rel))) throw worldRefusal(leaving.rel);
+    if (excludedInside(leaving.root.path).some(location => location.startsWith(leaving.rel + '/'))) throw fail('private', `${leaving.rel} holds a private location (credentials or PAL’s own state), so PAL does not move or trash it`);
   }
 
   /**
@@ -177,8 +198,8 @@ export class ChangeSets {
       if (entries.some(entry => !['file', 'directory'].includes(entry.type))) throw fail('unsupported', 'This folder contains links or special files; PAL moves only ordinary files and folders');
       const files = entries.filter(entry => entry.type === 'file'), bytes = files.reduce((sum, entry) => sum + entry.size, 0);
       if (bytes > workspaceLimits.manifestBytes) throw fail('too-large', 'This folder is larger than one change set handles (100 MiB)');
-      const lines = entries.map(entry => `${entry.type === 'directory' ? 'd' : 'f'} ${entry.path} ${entry.type === 'file' ? entry.size : ''}`);
-      return { files: files.length, folders: entries.length - files.length, bytes, sample: entries.slice(0, 20).map(entry => entry.path), digest: sha256(lines.join('\n')) };
+      if (manifestHoldsWorld(entries)) throw worldRefusal('A folder inside ' + rel);
+      return { files: files.length, folders: entries.length - files.length, bytes, sample: entries.slice(0, 20).map(entry => entry.path), digest: manifestDigest(entries) };
     };
 
     if (p.internal) for (const operation of p.internal) add(operation);
@@ -269,6 +290,15 @@ export class ChangeSets {
         } else throw fail('invalid-kind', 'Unknown operation kind: use create_text, patch_text, mkdir, copy, move or trash');
       }
     }
+    let live = 0;
+    for (const operation of operations) {
+      signal?.throwIfAborted();
+      await this.guard(sessionId, operation);
+      const places = [[operation.rootId, operation.path], ...(operation.kind === 'move' ? [[operation.fromRootId!, operation.from!]] : [])];
+      const instances = await Promise.all(places.map(([rootId, rel]) => enclosingInstance(join(this.roots.get(sessionId, rootId).path, rel))));
+      if (instances.some(Boolean)) { live++; operation.live = true; operation.review = { ...operation.review, notes: [...operation.review.notes, `Changes a live game folder (${baseName(instances.find(Boolean)!)}); close the game first`] }; }
+    }
+    if (live && live !== operations.length) throw fail('live-instance', 'Changes to a live game folder are reviewed on their own; propose them separately from changes to other files');
     const total = stagedBytes.reduce((sum, bytes, index) => sum + (operations[index]?.kind === 'export' ? 0 : bytes?.length || 0), 0);
     if (total > workspaceLimits.changeBytes) throw fail('too-large', 'The staged text in this change set is larger than 5 MiB; split the work');
     const rootIds = [...new Set(operations.flatMap(op => [op.rootId, op.fromRootId].filter(Boolean) as string[]))];
@@ -316,13 +346,33 @@ export class ChangeSets {
     if (!set.complete) throw fail('incomplete', 'This change set could not be reviewed completely, so it cannot be applied');
     const all = this.operations(set.id);
     if (p.digest !== set.digest || this.digestOf(set, all.map(item => item.operation)) !== set.digest) throw fail('changed', 'This change set does not match the reviewed one; nothing was applied');
-    for (const entry of set.roots) { const root = this.roots.get(set.sessionId, entry.id); if (root.revision !== entry.revision) { set.status = 'revoked'; this.save(set); throw fail('revoked', `${root.name}’s permissions changed since review; nothing was applied`); } }
-    const selected = new Set(this.closure(set, p.operations));
-    p.authorize();
+    const selected = new Set(this.closure(set, p.operations)), chosen = all.map(item => item.operation).filter(operation => selected.has(operation.index));
+    // Every folder this change set was reviewed against must still be the same grant with the permission each operation needs.
+    const current = () => {
+      for (const entry of set.roots) {
+        let root: WorkspaceRoot; try { root = this.roots.get(set.sessionId, entry.id); } catch { throw fail('revoked', 'A folder was removed since review; nothing more was changed'); }
+        if (root.revision !== entry.revision) throw fail('revoked', `${root.name}’s permissions changed since review; nothing more was changed`);
+        const need = chosen.some(operation => [operation.rootId, operation.fromRootId].includes(root.id) && !['create_text', 'patch_text', 'export'].includes(operation.kind) && !operation.implied) && set.origin !== 'undo' ? 'organize' : null;
+        if (need && !root.policy[need]) throw fail('revoked', `${root.name} no longer allows organizing files`);
+      }
+    };
+    const authorize = () => { p.signal?.throwIfAborted(); current(); p.authorize(); };
+    const revoke = (error: any) => { if (error?.code === 'revoked') { set.status = 'revoked'; set.finished = Date.now(); this.save(set); void remove(join(this.directory, 'staged', set.id)); this.changed(); } return error; };
+    try { current(); p.authorize(); } catch (error) { throw revoke(error); }
     set.status = 'applying'; set.decidedBy = p.decidedBy; this.save(set);
     const staging = join(this.directory, 'staged', set.id), backups = join(this.directory, 'backups', set.id);
-    const lockKeys = all.filter(item => selected.has(item.operation.index)).flatMap(({ operation }) => [operation.rootId + ':' + operation.path, ...(operation.from ? [operation.fromRootId + ':' + operation.from] : [])]);
-    const held = await acquire(lockKeys);
+    const physical = (rootId: string, rel: string) => join(this.roots.get(set.sessionId, rootId).path, rel);
+    let release = () => {};
+    try {
+      release = await this.locks.acquire(chosen.flatMap(operation => [physical(operation.rootId, operation.path), ...(operation.from ? [physical(operation.fromRootId!, operation.from)] : [])]), p.signal);
+      // The wait may have been long: nothing decided before it is trusted.
+      if (!p.signal?.aborted) { current(); p.authorize(); }
+    } catch (error: any) {
+      release();
+      if (error?.code === 'busy') { set.status = 'pending'; this.save(set); throw fail('busy', error.message); }
+      if (error?.code === 'revoked') throw revoke(error);
+      if (!p.signal?.aborted) { set.status = 'pending'; delete set.decidedBy; this.save(set); throw error; }
+    }
     const results: { index: number; path: string; label: string; outcome: Outcome }[] = [];
     const changedPaths: string[] = [];
     let stopped = false;
@@ -336,8 +386,9 @@ export class ChangeSets {
         this.outcome(set.id, operation.index, { state: 'committing' });
         let outcome: Outcome;
         try {
-          p.authorize();
-          outcome = await this.commit(set, operation, staging, backups, p.authorize);
+          authorize();
+          await this.guard(set.sessionId, operation);
+          outcome = await this.commit(set, operation, staging, backups, authorize);
           if (outcome.state === 'committed' || outcome.state === 'partial') {
             const root = this.roots.get(set.sessionId, operation.rootId);
             changedPaths.push(join(root.path, operation.path));
@@ -345,16 +396,15 @@ export class ChangeSets {
           }
           if (outcome.state !== 'committed') stopped = true;
         } catch (error: any) {
-          // A failure the helper reported is known; anything else after dispatch may have taken effect.
-          outcome = error instanceof WorkspaceError && error.code !== 'timeout' && error.code !== 'helper-failed' ? { state: 'failed', code: error.code, message: error.message } : { state: 'unknown', code: error?.code || 'unknown', message: (error?.message || 'The outcome could not be confirmed') + '. Check the file before trying again.' };
+          // A failure the helper reported is known; a lost answer or anything unexpected may have taken effect.
+          outcome = error instanceof WorkspaceError && !error.ambiguous ? { state: 'failed', code: error.code, message: error.message } : { state: 'unknown', code: error?.code || 'unknown', message: (error?.message || 'The outcome could not be confirmed') + '. Check the file before trying again.' };
           stopped = true;
         }
         this.outcome(set.id, operation.index, outcome);
         results.push({ index: operation.index, path: operation.path, label: operation.label, outcome });
       }
-    } finally { for (const lock of held.reverse()) lock.release(); }
-    const states = results.filter(result => selected.has(result.index)).map(result => result.outcome.state);
-    set.status = states.includes('unknown') ? 'unknown' : states.every(state => state === 'committed') ? 'applied' : states.some(state => state === 'committed' || state === 'partial') ? 'partial' : 'failed';
+    } finally { release(); }
+    set.status = overall(results.filter(result => selected.has(result.index)).map(result => result.outcome.state));
     set.finished = Date.now(); this.save(set);
     await remove(staging);
     if (changedPaths.length) this.observed(set.sessionId, set, changedPaths);
@@ -404,32 +454,8 @@ export class ChangeSets {
         return { state: 'committed', sha256: copied.sha256, message: 'Moved between filesystems by copying, verifying and removing the original' };
       }
     }
-    if (operation.kind === 'trash') {
-      const trash = await this.trashRoot(), item = operation.trashId!;
-      await this.checkManifest(root, operation);
-      const expect = operation.source!.type === 'file' ? 'sha256:' + operation.source!.sha256 : 'ino:' + operation.source!.ino;
-      privateDir(join(trash.path, item));
-      const record = { id: item, sessionId: set.sessionId, changeSetId: set.id, rootId: root.id, rootPath: root.path, path: operation.path, type: operation.source!.type, sha256: operation.source!.sha256, manifest: operation.source!.manifest, at: Date.now(), state: 'trashing' };
-      await writeFile(join(trash.path, item + '.json'), JSON.stringify(record), { mode: 0o600 });
-      authorize();
-      try { await run(['rename', ...rootArgs(handle), operation.path, ...rootArgs(trash), item + '/' + baseName(operation.path), '--expect', expect]); }
-      catch (error: any) {
-        if (error?.code !== 'cross-device' || operation.source!.type !== 'file') { await rm(join(trash.path, item + '.json'), { force: true }); await rm(join(trash.path, item), { recursive: true, force: true }); if (error?.code === 'cross-device') throw fail('cross-device', 'This folder is on another drive; PAL can trash its files one at a time but not the whole folder'); throw error; }
-        await run(['copy', ...rootArgs(handle), operation.path, ...rootArgs(trash), item + '/' + baseName(operation.path), '--expect', expect, '--max-bytes', String(workspaceLimits.manifestBytes)], { timeoutMs: 120_000 });
-        authorize();
-        await run(['unlink', ...rootArgs(handle), operation.path, '--expect', expect]);
-      }
-      await writeFile(join(trash.path, item + '.json'), JSON.stringify({ ...record, state: 'trashed' }), { mode: 0o600 });
-      return { state: 'committed', trashId: item };
-    }
-    if (operation.kind === 'restore') {
-      const trash = await this.trashRoot(), record = JSON.parse(await readFile(join(trash.path, operation.trashId! + '.json'), 'utf8'));
-      authorize();
-      await run(['rename', ...rootArgs(trash), operation.trashId + '/' + baseName(record.path), ...rootArgs(handle), operation.path, '--expect', record.type === 'file' ? 'sha256:' + record.sha256 : 'any']);
-      await writeFile(join(trash.path, operation.trashId + '.json'), JSON.stringify({ ...record, state: 'restored', restoredTo: operation.path, restoredAt: Date.now() }), { mode: 0o600 });
-      await rm(join(trash.path, operation.trashId!), { recursive: true, force: true });
-      return { state: 'committed', ...(record.sha256 ? { sha256: record.sha256 } : {}) };
-    }
+    if (operation.kind === 'trash') return this.moveToTrash(set, operation, root, authorize);
+    if (operation.kind === 'restore') return this.restoreFromTrash(operation, root, authorize);
     if (operation.kind === 'remove_folder') { authorize(); await run(['rmdir', ...rootArgs(handle), operation.path, '--expect', 'ino:' + operation.source!.ino]); return { state: 'committed' }; }
     throw fail('invalid-kind', 'Unknown operation');
   }
@@ -437,8 +463,8 @@ export class ChangeSets {
   private async checkManifest(root: WorkspaceRoot, operation: StagedOperation) {
     if (operation.source?.type !== 'directory' || !operation.source.manifest) return;
     const value = await run(['walk', ...rootArgs(this.roots.handle(root)), operation.from || operation.path, '--hidden', '--limit', String(workspaceLimits.manifestEntries + 1), '--max-entries', String(workspaceLimits.manifestEntries + 1), '--max-depth', '32', '--deadline-ms', '10000']);
-    const digest = sha256((value.entries as any[]).map(entry => `${entry.type === 'directory' ? 'd' : 'f'} ${entry.path} ${entry.type === 'file' ? entry.size : ''}`).join('\n'));
-    if (digest !== operation.source.manifest.digest) throw fail('stale', `${operation.from || operation.path} changed since review (its contents are different); nothing was moved`);
+    if (manifestHoldsWorld(value.entries)) throw worldRefusal('A folder inside ' + (operation.from || operation.path));
+    if (value.stopped || manifestDigest(value.entries) !== operation.source.manifest.digest) throw fail('stale', `${operation.from || operation.path} changed since review (its contents are different); nothing was moved`);
   }
   private trash?: RootHandle;
   /** PAL's private trash, a root of its own so restores go through the same confined helper. */
@@ -448,20 +474,143 @@ export class ChangeSets {
     const identity = await run(['identity', path]);
     return this.trash = { path, dev: String(identity.dev), ino: String(identity.ino) };
   }
+  private async recordTrash(trash: RootHandle, record: TrashRecord) { await writeDurable(join(trash.path, record.id + '.json'), JSON.stringify(record)); return record; }
+  private async readTrash(trash: RootHandle, id: string) { return JSON.parse(await readFile(join(trash.path, id + '.json'), 'utf8')) as TrashRecord; }
+  /** Forgets a record only when nothing was moved: the private folder must be provably empty. */
+  private async discardTrash(trash: RootHandle, id: string) {
+    try { await rmdir(join(trash.path, id)); } catch (error: any) { if (error?.code !== 'ENOENT') return false; }
+    await rm(join(trash.path, id + '.json'), { force: true }); return true;
+  }
+  /** Whether a place holds exactly the recorded item: `other` is something else, `unavailable` could not be checked. */
+  private async holds(place: RootHandle, rel: string, record: TrashRecord): Promise<'match' | 'other' | 'missing' | 'unavailable'> {
+    try {
+      const info = await run(['stat', ...rootArgs(place), rel, '--max-bytes', '0'], { timeoutMs: 15_000 });
+      if (info.type !== record.type) return 'other';
+      if (record.type === 'file') return (await run(['hash', ...rootArgs(place), rel], { timeoutMs: 120_000 })).sha256 === record.sha256 ? 'match' : 'other';
+      if (record.ino && String(info.ino) !== record.ino) return 'other';
+      if (!record.manifest) return record.ino ? 'match' : 'unavailable';
+      const listing = await run(['walk', ...rootArgs(place), rel, '--hidden', '--limit', String(workspaceLimits.manifestEntries + 1), '--max-entries', String(workspaceLimits.manifestEntries + 1), '--max-depth', '32', '--deadline-ms', '10000']);
+      return listing.stopped ? 'unavailable' : manifestDigest(listing.entries) === record.manifest.digest ? 'match' : 'other';
+    } catch (error: any) { return error?.code === 'missing' || error?.code === 'not-directory' ? 'missing' : 'unavailable'; }
+  }
+  /**
+   * Settles a started move from what is on disk now: type, identity and content at both ends. Anything that is
+   * not proven keeps its record and both locations untouched, to be checked again later or by the user.
+   */
+  private async settleTrash(trash: RootHandle, record: TrashRecord): Promise<TrashRecord | null> {
+    if (!['trashing', 'restoring', 'duplicate'].includes(record.state)) return record;
+    const item = record.id + '/' + baseName(record.path), kept = await this.holds(trash, item, record);
+    if (record.state === 'restoring' && record.restore) {
+      if (kept === 'match') return this.recordTrash(trash, { ...record, state: 'trashed', restore: undefined });
+      const back = await this.holds({ path: record.restore.rootPath, dev: record.restore.rootDev, ino: record.restore.rootIno }, record.restore.path, record);
+      if (kept !== 'missing' || back !== 'match') return record;
+      await rmdir(join(trash.path, record.id)).catch(() => {});
+      return this.recordTrash(trash, { ...record, state: 'restored', restoredTo: record.restore.path, restoredAt: Date.now(), restore: undefined });
+    }
+    const identity = record.rootDev && record.rootIno ? { dev: record.rootDev, ino: record.rootIno } : await run(['identity', record.rootPath], { timeoutMs: 5000 }).then(value => ({ dev: String(value.dev), ino: String(value.ino) }), () => null);
+    const original = identity ? await this.holds({ path: record.rootPath, ...identity }, record.path, record) : 'unavailable';
+    if (kept === 'match' && original === 'match') return record.state === 'duplicate' ? record : this.recordTrash(trash, { ...record, state: 'duplicate' });
+    // A copied item needs the original to be gone; a renamed one is the original.
+    if (kept === 'match' && (original === 'missing' || original === 'other' || !record.copied && record.type === 'directory' && !!record.ino)) return this.recordTrash(trash, { ...record, state: 'trashed' });
+    if (kept === 'missing' && original === 'match' && await this.discardTrash(trash, record.id)) return null;
+    return record;
+  }
+  private async moveToTrash(set: ChangeSet, operation: StagedOperation, root: WorkspaceRoot, authorize: () => void): Promise<Outcome> {
+    const trash = await this.trashRoot(), item = operation.trashId!, handle = this.roots.handle(root), source = operation.source!, target = item + '/' + baseName(operation.path);
+    await this.checkManifest(root, operation);
+    const expect = source.type === 'file' ? 'sha256:' + source.sha256 : 'ino:' + source.ino;
+    privateDir(join(trash.path, item));
+    let record: TrashRecord = { id: item, sessionId: set.sessionId, changeSetId: set.id, rootId: root.id, rootPath: root.path, rootDev: root.dev, rootIno: root.ino, path: operation.path, type: source.type, sha256: source.sha256, ino: source.type === 'directory' ? source.ino : undefined, manifest: source.manifest, at: Date.now(), state: 'trashing' };
+    try { await this.recordTrash(trash, record); authorize(); } catch (error) { await this.discardTrash(trash, item); throw error; }
+    const settled = async (error: any): Promise<Outcome> => {
+      // A refusal the helper reported moved nothing, which the empty private folder proves.
+      if (error instanceof WorkspaceError && !error.ambiguous && await this.discardTrash(trash, item)) throw error;
+      const now = await this.settleTrash(trash, record).catch(() => record);
+      if (now === null) return { state: 'failed', code: error?.code || 'failed', message: `${operation.path} is still in place; it was not trashed (${error?.message || 'the move failed'})` };
+      if (now.state === 'trashed') return { state: 'committed', trashId: item, message: 'The confirmation was lost; PAL checked that the item is in its trash' };
+      if (now.state === 'duplicate') return { state: 'partial', code: error?.code || 'remove-failed', trashId: item, message: `${operation.path} is still in place and a verified copy is in PAL’s trash (${error?.message || 'the original could not be removed'})` };
+      return { state: 'unknown', code: error?.code || 'unknown', trashId: item, message: `PAL could not confirm whether ${operation.path} was moved. Nothing was deleted: check the original location and PAL’s trash.` };
+    };
+    try { await run(['rename', ...rootArgs(handle), operation.path, ...rootArgs(trash), target, '--expect', expect], { timeoutMs: this.renameTimeoutMs }); }
+    catch (error: any) {
+      if (error?.code !== 'cross-device') return settled(error);
+      if (source.type !== 'file') { await this.discardTrash(trash, item); throw fail('cross-device', 'This folder is on another drive; PAL can trash its files one at a time but not the whole folder'); }
+      // Another filesystem: the copy is verified and flushed before the original is removed.
+      record = await this.recordTrash(trash, { ...record, copied: true });
+      try {
+        await run(['copy', ...rootArgs(handle), operation.path, ...rootArgs(trash), target, '--expect', expect, '--max-bytes', String(workspaceLimits.manifestBytes)], { timeoutMs: 120_000 });
+        authorize();
+        await run(['unlink', ...rootArgs(handle), operation.path, '--expect', expect]);
+      } catch (failure) { return settled(failure); }
+    }
+    // The item is safely in the trash; if saying so fails, the record stays `trashing` and is settled later.
+    await this.recordTrash(trash, { ...record, state: 'trashed' }).catch(() => {});
+    return { state: 'committed', trashId: item };
+  }
+  private async restoreFromTrash(operation: StagedOperation, root: WorkspaceRoot, authorize: () => void): Promise<Outcome> {
+    const trash = await this.trashRoot(), record = await this.readTrash(trash, operation.trashId!), handle = this.roots.handle(root);
+    if (record.state !== 'trashed') throw fail('not-trashed', 'That item is no longer in PAL’s trash');
+    authorize();
+    const started = await this.recordTrash(trash, { ...record, state: 'restoring', restore: { rootPath: root.path, rootDev: root.dev, rootIno: root.ino, path: operation.path } });
+    try { await run(['rename', ...rootArgs(trash), operation.trashId + '/' + baseName(record.path), ...rootArgs(handle), operation.path, '--expect', record.type === 'file' ? 'sha256:' + record.sha256 : record.ino ? 'ino:' + record.ino : 'any'], { timeoutMs: this.renameTimeoutMs }); }
+    catch (error: any) {
+      const now = await this.settleTrash(trash, started).catch(() => started);
+      if (now?.state === 'trashed') throw fail(error?.code || 'failed', error?.message || 'The item could not be restored; it is still in PAL’s trash');
+      if (now?.state !== 'restored') return { state: 'unknown', code: error?.code || 'unknown', trashId: record.id, message: 'PAL could not confirm the restore. Nothing was deleted: check the destination and PAL’s trash.' };
+    }
+    await this.recordTrash(trash, { ...record, state: 'restored', restoredTo: operation.path, restoredAt: Date.now() }).catch(() => {});
+    await rmdir(join(trash.path, operation.trashId!)).catch(() => {});
+    return { state: 'committed', ...(record.sha256 ? { sha256: record.sha256 } : {}) };
+  }
   async trashItems(sessionId?: string) {
-    const trash = await this.trashRoot(), items: any[] = [];
-    for (const name of await readdir(trash.path).catch(() => [] as string[])) if (name.endsWith('.json')) {
-      try { const record = JSON.parse(await readFile(join(trash.path, name), 'utf8')); if (!sessionId || record.sessionId === sessionId) items.push(record); } catch { /* unreadable record */ }
+    const trash = await this.trashRoot(), items: TrashRecord[] = [];
+    for (const name of await readdir(trash.path).catch(() => [] as string[])) if (/^[0-9a-f-]{36}\.json$/.test(name)) {
+      try {
+        const record = JSON.parse(await readFile(join(trash.path, name), 'utf8')) as TrashRecord;
+        if (sessionId && record.sessionId !== sessionId) continue;
+        items.push(record);
+      } catch { /* unreadable record */ }
     }
     return items.sort((a, b) => b.at - a.at);
   }
-  /** Permanently deletes one trashed item: a separate, explicit user action. */
+  private settling?: Promise<void>;
+  /** Settles every move whose confirmation was lost, and the change sets that recorded it as unknown. Safe to repeat. */
+  reconcileTrash() {
+    return this.settling ||= (async () => {
+      const trash = await this.trashRoot();
+      for (const record of await this.trashItems()) {
+        if (record.state !== 'trashing' && record.state !== 'restoring') continue;
+        const release = await this.locks.acquire([join(record.rootPath, record.path), join(trash.path, record.id)]);
+        try {
+          const started = record.state, now = await this.settleTrash(trash, record);
+          if (now && now.state === started) continue;
+          for (const row of this.store.db.prepare('SELECT change_set_id,idx,data,outcome FROM change_operations WHERE json_extract(data,?)=?').all('$.trashId', record.id)) {
+            const operation = JSON.parse(String(row.data)) as StagedOperation, outcome = JSON.parse(String(row.outcome)) as Outcome;
+            if (outcome.state !== 'unknown' || (operation.kind === 'restore') !== (started === 'restoring')) continue;
+            const done = operation.kind === 'restore' ? now?.state === 'restored' : now?.state === 'trashed';
+            this.outcome(String(row.change_set_id), Number(row.idx), now?.state === 'duplicate' ? { state: 'partial', code: 'remove-failed', trashId: record.id, message: 'The original is still in place and a verified copy is in PAL’s trash' }
+              : done ? { state: 'committed', trashId: record.id, ...(record.sha256 ? { sha256: record.sha256 } : {}), message: 'Confirmed after the interruption' } : { state: 'failed', code: 'interrupted', message: 'Confirmed after the interruption: nothing was moved' });
+            const set = this.get(String(row.change_set_id));
+            if (set.status !== 'unknown') continue;
+            set.status = overall(this.operations(set.id).map(item => item.outcome).filter(item => item.message !== 'Not selected').map(item => item.state)); this.save(set);
+          }
+        } catch { /* The record stays as it is and is checked again next time. */ } finally { release(); }
+      }
+      this.changed();
+    })().finally(() => { this.settling = undefined; });
+  }
+  /** Permanently deletes one trashed item: a separate, explicit user action. An unconfirmed move is never deleted. */
   async purge(trashId: unknown, sessionId: string) {
     if (typeof trashId !== 'string' || !/^[0-9a-f-]{36}$/.test(trashId)) throw fail('invalid', 'Unknown trash item');
-    const trash = await this.trashRoot(), record = JSON.parse(await readFile(join(trash.path, trashId + '.json'), 'utf8').catch(() => { throw fail('missing', 'That trash item no longer exists'); }));
-    if (record.sessionId !== sessionId) throw fail('denied', 'That trash item belongs to another conversation');
-    await rm(join(trash.path, trashId), { recursive: true, force: true }); await rm(join(trash.path, trashId + '.json'), { force: true });
-    return true;
+    const trash = await this.trashRoot(), release = await this.locks.acquire([join(trash.path, trashId)]);
+    try {
+      const record = await this.readTrash(trash, trashId).catch(() => { throw fail('missing', 'That trash item no longer exists'); });
+      if (record.sessionId !== sessionId) throw fail('denied', 'That trash item belongs to another conversation');
+      const now = await this.settleTrash(trash, record);
+      if (now && !['trashed', 'duplicate', 'restored'].includes(now.state)) throw fail('unconfirmed', 'PAL has not confirmed that this item was moved, so it may be the only copy. It was not deleted; check the original location first.');
+      await rm(join(trash.path, trashId), { recursive: true, force: true }); await rm(join(trash.path, trashId + '.json'), { force: true });
+      return true;
+    } finally { release(); }
   }
 
   /**
@@ -571,6 +720,7 @@ export class ChangeSets {
   }
 }
 
+const overall = (states: Outcome['state'][]): ChangeStatus => states.includes('unknown') ? 'unknown' : states.every(state => state === 'committed') ? 'applied' : states.some(state => state === 'committed' || state === 'partial') ? 'partial' : 'failed';
 function restoredName(rel: string) {
   const name = baseName(rel), dot = name.lastIndexOf('.'), stem = dot > 0 ? name.slice(0, dot) : name, extension = dot > 0 ? name.slice(dot) : '';
   return (parentPath(rel) ? parentPath(rel) + '/' : '') + `${stem} (restored)${extension}`;

@@ -50,6 +50,13 @@ export const methods:Record<string,z.ZodType>={
   'mc.status':empty,
   'mc.detect':z.strictObject({sessionId:sessionId.optional(),projectId:projectId.optional(),path:absPath.optional()}).refine(p=>!!p.sessionId||!!p.projectId||!!p.path,'Choose a session, project, or path to inspect'),
   'mc.links.list':z.strictObject({sessionId:sessionId.optional(),projectId:projectId.optional(),sourceCwd:absPath.optional()}),
+  'mc.catalog':empty,
+  'mc.links.defaults':z.strictObject({sessionId:sessionId.optional()}),
+  'mc.run':z.strictObject({sessionId:sessionId.optional(),projectId:projectId.optional(),name:z.string().regex(/^mc_[a-z_]{2,60}$/),args:z.record(z.string().max(64),z.unknown()).refine(value=>JSON.stringify(value).length<=16000,'Arguments too large').optional(),requestId:uuid}).refine(p=>!!p.sessionId||!!p.projectId,'Choose a session or project'),
+  'mc.page':z.strictObject({sessionId:sessionId.optional(),projectId:projectId.optional(),reportId:z.string().regex(/^mcr-[0-9a-f]{24}$/),field:z.string().min(1).max(200),offset:z.number().int().min(0).max(1_000_000).optional()}).refine(p=>!!p.sessionId||!!p.projectId,'Choose a session or project'),
+  'mc.pin':z.strictObject({sessionId:sessionId.optional(),projectId:projectId.optional(),reportId:z.string().regex(/^mcr-[0-9a-f]{24}$/),fingerprint:z.string().regex(/^[0-9a-f]{24}$/),pinned:z.boolean()}).refine(p=>!!p.sessionId||!!p.projectId,'Choose a session or project'),
+  'mc.cancel':z.strictObject({requestId:uuid}),
+  'mc.evidence.attach':z.strictObject({sessionId,reportId:z.string().regex(/^mcr-[0-9a-f]{24}$/),findings:z.array(z.string().regex(/^[0-9a-f]{24}$/)).min(1).max(400).optional()}),
   'mc.parity':z.strictObject({sessionId:sessionId.optional(),projectId:projectId.optional(),modRoot:absPath.optional(),linkId:ref.optional(),packRoot:absPath.optional(),modId:z.string().min(1).max(128).optional(),testedSha256:z.string().regex(/^[a-f0-9]{64}$/i).optional()}).refine(p=>!!p.sessionId||!!p.projectId||!!p.modRoot,'Choose a session, project, or mod folder'),
   'mc.resolveResource':z.strictObject({sessionId:sessionId.optional(),projectId:projectId.optional(),targetRoot:absPath.optional(),linkId:ref.optional(),resourceId:z.string().min(1).max(512),domain:z.enum(['assets','data']).optional(),modRoot:absPath.optional()}).refine(p=>!!p.sessionId||!!p.projectId||!!p.targetRoot||!!p.linkId,'Choose a session, project, link, or target root'),
 
@@ -98,9 +105,9 @@ export const methods:Record<string,z.ZodType>={
 for(const [name,entry] of Object.entries(ownerOperations)){if(methods[name])throw new Error('Duplicate mobile operation '+name);methods[name]=entry.schema;}
 
 export const protocolFeatures=['activity.page','sessions.batch','search.ids','message.sources','citations.display','agent.refs','captures','drafts.desktopAttachments','messages.bookmarks','workflows.status','sessions.behavior','desktop.workspace','memory.health','sessions.focusTerminal','history.claude','sessions.toolsState','sessions.routeRevision','models.listing','models.uses','workbench.takeover','time.context.v1','wake.v1',...ownerFeatures] as const;
-export const mutations=new Set(['wake.register','wake.clear','sessions.timeZone','sessions.focusTerminal','messages.bookmark','captures.start','captures.discard','captures.attach','memory.correct','memory.resolveConflict','memory.identity','memory.identityUndo','memory.freezeEpisode','sessions.create','sessions.send','sessions.stop','sessions.disconnect','sessions.read','sessions.rename','sessions.organize','drafts.put','sessions.configure','sessions.handoffCreate','sessions.import','approvals.answer','permissions.pause','permissions.reduce','devices.selfRevoke','desktop.execute','timers.cancel','settings.patch','memory.save','memory.forget','memory.clear','attachments.begin','attachments.commit','attachments.abort']);
+export const mutations=new Set(['wake.register','wake.clear','sessions.timeZone','sessions.focusTerminal','messages.bookmark','captures.start','captures.discard','captures.attach','memory.correct','memory.resolveConflict','memory.identity','memory.identityUndo','memory.freezeEpisode','sessions.create','sessions.send','sessions.stop','sessions.disconnect','sessions.read','sessions.rename','sessions.organize','drafts.put','sessions.configure','sessions.handoffCreate','sessions.import','approvals.answer','permissions.pause','permissions.reduce','devices.selfRevoke','desktop.execute','timers.cancel','settings.patch','memory.save','memory.forget','memory.clear','attachments.begin','attachments.commit','attachments.abort','mc.evidence.attach','mc.pin']);
 for(const [name,entry] of Object.entries(ownerOperations))if(entry.kind==='mutation'||entry.kind==='signed')mutations.add(name);
-const defensive=new Set(['wake.register','wake.clear','sessions.timeZone','messages.bookmark','captures.discard','sessions.stop','sessions.disconnect','sessions.read','sessions.rename','sessions.organize','drafts.put','permissions.pause','permissions.reduce','devices.selfRevoke','attachments.abort']);
+const defensive=new Set(['wake.register','wake.clear','sessions.timeZone','messages.bookmark','captures.discard','sessions.stop','sessions.disconnect','sessions.read','sessions.rename','sessions.organize','drafts.put','permissions.pause','permissions.reduce','devices.selfRevoke','attachments.abort','mc.evidence.attach','mc.pin']);
 for(const [name,entry] of Object.entries(ownerOperations))if(entry.kind==='mutation')defensive.add(name);
 export function needsProof(method:string,params:any) { return mutations.has(method) && !defensive.has(method) && !(method==='approvals.answer'&&['deny','cancel'].includes(params.choice)); }
 type Role='observer'|'limited'|'owner';
@@ -110,6 +117,8 @@ function legacyPermission(method:string) {
 }
 const anyPhone=new Set(['wake.status','wake.register','wake.clear','devices.self','devices.selfRevoke','devices.setSelfRole','permissions.pause','permissions.reduce','commands.status','commands.challenge','client.features','mc.status']);
 const observerMutations=new Set(['wake.register','wake.clear','sessions.stop','sessions.read','approvals.answer','permissions.pause','permissions.reduce','devices.selfRevoke','devices.setSelfRole']);
+/** Added after minecraft.v1; an older phone or desktop does not offer them. */
+const analysisMethods=new Set(['mc.catalog','mc.links.defaults','mc.run','mc.page','mc.cancel','mc.evidence.attach','mc.pin']);
 export type OperationDescriptor={permission:string;roles:readonly Role[];kind:'read'|'mutation'|'signed'|'stream';feature?:string;sensitive?:string[]};
 
 export const operationDescriptors:Record<string,OperationDescriptor>=Object.fromEntries(Object.keys(methods).map(method=>{
@@ -117,7 +126,7 @@ export const operationDescriptors:Record<string,OperationDescriptor>=Object.from
   if(owner)return [method,{permission:'any',roles:method==='client.features'||method==='devices.setSelfRole'?['observer','limited','owner'] as const:['owner'] as const,kind:owner.kind,feature:owner.feature,...(owner.sensitive?{sensitive:owner.sensitive}:{})}];
   const kind=!mutations.has(method)?'read':needsProof(method,{})?'signed':'mutation';
   const roles=!mutations.has(method)||observerMutations.has(method)?['observer','limited','owner'] as const:['limited','owner'] as const;
-  return [method,{permission:anyPhone.has(method)?'any':legacyPermission(method),roles,kind,...(method.startsWith('mc.')?{feature:'minecraft.v1'}:{})}];
+  return [method,{permission:anyPhone.has(method)?'any':legacyPermission(method),roles,kind,...(method.startsWith('mc.')?{feature:analysisMethods.has(method)?'minecraft.analysis.v1':'minecraft.v1'}:{})}];
 }));
 export function operationAllowed(method:string,caps:string[],role:Role='limited',features?:ReadonlySet<string>) {
   const descriptor=operationDescriptors[method];

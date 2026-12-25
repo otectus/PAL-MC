@@ -18,7 +18,7 @@ export function registerCodeTools(workbench: Workbench) {
     input: z.strictObject({ query: z.string().min(2).max(500), limit: z.number().int().min(1).max(codeServiceLimits.results).default(10) }),
     run: async ({ sessionId, turnId }, args) => {
       const found = await code().find({ sessionId, ...args });
-      return give(sessionId, turnId, `${found.results.length} match${found.results.length === 1 ? '' : 'es'}${found.indexing ? ' so far; the project is still being read' : ''}`, { results: found.results, ...(found.indexing ? { incomplete: true } : {}) });
+      return give(sessionId, turnId, `${found.results.length} match${found.results.length === 1 ? '' : 'es'}${found.indexing ? ' so far; the project is still being read' : ''}`, { results: found.results, ...(found.partial ? { partial: found.partial } : {}), ...(found.indexing ? { incomplete: true } : {}) });
     },
   });
   workbench.registry.register({
@@ -29,8 +29,8 @@ export function registerCodeTools(workbench: Workbench) {
       try {
         const seen: any = await code().around({ sessionId, ...args });
         if (seen.several) return give(sessionId, turnId, `${seen.several.length} things have this name. Ask for one by its ID.`, { several: seen.several });
-        const { symbol, source, sourceCut, sha256, usedBy, tests, uses, outside, more, imports, importedBy, decisions, indexing } = seen;
-        return give(sessionId, turnId, `${symbol.kind} ${symbol.name} in ${symbol.path}, lines ${symbol.line}–${symbol.endLine}`, { symbol: { ...symbol, key: undefined }, source, ...(sourceCut ? { sourceCut: true } : {}), sha256: sha256.slice(0, 12), usedBy: usedBy.slice(0, 30), tests: tests.slice(0, 15), uses: uses.slice(0, 30), ...(outside ? { callsOutsideTheIndex: outside } : {}), ...(more ? { notListed: more } : {}), imports: imports.slice(0, 30), importedBy: importedBy.slice(0, 30), ...(decisions.length ? { decisions: decisions.map((item: any) => item.text) } : {}), ...(indexing ? { incomplete: true } : {}) });
+        const { symbol, source, sourceCut, sha256, usedBy, tests, uses, outside, more, imports, importedBy, decisions, indexing, partial } = seen;
+        return give(sessionId, turnId, `${symbol.kind} ${symbol.name} in ${symbol.path}, lines ${symbol.line}–${symbol.endLine}`, { symbol: { ...symbol, key: undefined }, source, ...(sourceCut ? { sourceCut: true } : {}), sha256: sha256.slice(0, 12), usedBy: usedBy.slice(0, 30), tests: tests.slice(0, 15), uses: uses.slice(0, 30), ...(outside ? { callsOutsideTheIndex: outside } : {}), ...(more ? { notListed: more } : {}), imports: imports.slice(0, 30), importedBy: importedBy.slice(0, 30), ...(decisions.length ? { decisions: decisions.map((item: any) => item.text) } : {}), ...(partial ? { partial } : {}), ...(indexing ? { incomplete: true } : {}) });
       } catch (error: any) { if (error?.code === 'NOT_FOUND') return failed('NOT_FOUND', error.message, 'never'); throw error; }
     },
   });

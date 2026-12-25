@@ -330,8 +330,8 @@ void checkExpectation(int dirfd, const std::string &base, const std::string &exp
 
 // ---------- operations ----------
 struct Args {
-    std::vector<std::string> positional; bool hidden = false, icase = false;
-    long long maxEntries = 500, maxDepth = 16, deadlineMs = 10000, maxFileBytes = 2 << 20, maxMatches = 50, maxBytes = 64 << 20, limit = 100;
+    std::vector<std::string> positional; bool hidden = false, icase = false, observe = false;
+    long long maxEntries = 500, maxDepth = 16, deadlineMs = 10000, maxFileBytes = 2 << 20, maxMatches = 50, maxBytes = 64 << 20, limit = 100, digestBytes = 0;
     std::vector<std::string> excludes, denies, excludePaths; std::string after, expect = "any", glob;
 };
 Args parse(int argc, char **argv, int start) {
@@ -340,11 +340,11 @@ Args parse(int argc, char **argv, int start) {
         std::string s = argv[i];
         auto value = [&](const char *flag) -> std::string { if (i + 1 >= argc) fail("usage", std::string("Missing value for ") + flag); return argv[++i]; };
         auto number = [&](const char *flag) -> long long { std::string v = value(flag); char *end = nullptr; long long n = std::strtoll(v.c_str(), &end, 10); if (!end || *end || n < 0) fail("usage", std::string("Invalid number for ") + flag); return n; };
-        if (s == "--hidden") a.hidden = true; else if (s == "--icase") a.icase = true;
+        if (s == "--hidden") a.hidden = true; else if (s == "--icase") a.icase = true; else if (s == "--observe") a.observe = true;
         else if (s == "--max-entries") a.maxEntries = number("--max-entries"); else if (s == "--max-depth") a.maxDepth = number("--max-depth");
         else if (s == "--deadline-ms") a.deadlineMs = number("--deadline-ms"); else if (s == "--max-file-bytes") a.maxFileBytes = number("--max-file-bytes");
         else if (s == "--max-matches") a.maxMatches = number("--max-matches"); else if (s == "--max-bytes") a.maxBytes = number("--max-bytes");
-        else if (s == "--limit") a.limit = number("--limit"); else if (s == "--exclude") a.excludes.push_back(value("--exclude"));
+        else if (s == "--limit") a.limit = number("--limit"); else if (s == "--digest-bytes") a.digestBytes = number("--digest-bytes"); else if (s == "--exclude") a.excludes.push_back(value("--exclude"));
         else if (s == "--deny") a.denies.push_back(value("--deny")); else if (s == "--after") a.after = decodeBase64(value("--after"));
         else if (s == "--expect") a.expect = value("--expect"); else if (s == "--glob") a.glob = decodeBase64(value("--glob"));
         else if (s == "--exclude-path") a.excludePaths.push_back(decodeBase64(value("--exclude-path")));
@@ -500,7 +500,11 @@ std::string opRename(const Args &a) {
         if (error == EEXIST) fail("exists", to.base + " already exists; nothing was moved");
         if (error == EINVAL && S_ISREG(st.st_mode)) {
             if (::linkat(from.dir.get(), from.base.c_str(), to.dir.get(), to.base.c_str(), 0) != 0) { int e = errno; if (e == EEXIST) fail("exists", to.base + " already exists; nothing was moved"); failErrno(e, to.base); }
-            if (::unlinkat(from.dir.get(), from.base.c_str(), 0) != 0) failErrno(errno, from.base);
+            if (::unlinkat(from.dir.get(), from.base.c_str(), 0) != 0) {
+                // The old name could not be removed: take the new one back, so a refusal really means nothing moved.
+                int e = errno; if (::unlinkat(to.dir.get(), to.base.c_str(), 0) != 0) fail("linked", from.base + " now has two names; neither was lost, but the old one could not be removed");
+                failErrno(e, from.base);
+            }
         } else failErrno(error, to.base);
     }
     ::fsync(from.dir.get()); ::fsync(to.dir.get());
@@ -536,8 +540,10 @@ int componentCompare(const std::string &x, const std::string &y) {
     }
 }
 struct Walk {
-    const Args &args; Clock::time_point deadline; long long visited = 0; std::string stop;
-    explicit Walk(const Args &a) : args(a), deadline(Clock::now() + std::chrono::milliseconds(a.deadlineMs)) {}
+    const Args &args; Clock::time_point deadline, digestUntil; long long visited = 0, unreadable = 0, deeper = 0; std::string stop; std::vector<std::string> unread;
+    explicit Walk(const Args &a) : args(a), deadline(Clock::now() + std::chrono::milliseconds(a.deadlineMs)), digestUntil(Clock::now() + std::chrono::milliseconds(a.deadlineMs / 2)) {}
+    /** A folder that could not be listed: its contents are unknown, which is not the same as empty. */
+    void missed(const std::string &path) { ++unreadable; if (unread.size() < 100) unread.push_back(path); }
     bool excluded(const std::string &name, bool dir) const {
         if (!args.hidden && name[0] == '.') return true;
         if (dir) for (const std::string &x : args.excludes) if (x == name) return true;
@@ -558,9 +564,10 @@ bool containsCase(const std::string &hay, const std::string &needle, bool icase)
 template <typename Visit>
 void walkDir(Walk &walk, int dirfd, const std::string &prefix, int depth, Visit &&visit) {
     if (!walk.stop.empty()) return;
-    if (depth > walk.args.maxDepth) { walk.stop = "depth"; return; }
-    int raw = ::dup(dirfd); if (raw < 0) return;
-    DIR *stream = ::fdopendir(raw); if (!stream) { ::close(raw); return; }
+    // An observing walk leaves one deep folder out; a search says that it stopped there.
+    if (depth > walk.args.maxDepth) { if (walk.args.observe) { ++walk.deeper; return; } walk.stop = "depth"; return; }
+    int raw = ::dup(dirfd); if (raw < 0) { walk.missed(prefix); return; }
+    DIR *stream = ::fdopendir(raw); if (!stream) { ::close(raw); walk.missed(prefix); return; }
     std::vector<std::string> names;
     while (struct dirent *item = ::readdir(stream)) { std::string name = item->d_name; if (name != "." && name != "..") names.push_back(name); }
     ::closedir(stream);
@@ -583,26 +590,37 @@ void walkDir(Walk &walk, int dirfd, const std::string &prefix, int depth, Visit 
         }
         if (dir && walk.stop.empty()) {
             int child = ::openat(dirfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            if (child < 0) continue;
+            if (child < 0) { walk.missed(path); continue; }
             Fd guard(child);
             walkDir(walk, child, path, depth + 1, visit);
         }
     }
 }
 
-// walk ROOT DEV INO REL [--glob B64 --icase] [--hidden] [--exclude N]... [--max-entries N] [--max-depth D] [--deadline-ms T] [--limit N] [--after B64]
+// walk ROOT DEV INO REL [--glob B64 --icase] [--hidden] [--exclude N]... [--max-entries N] [--max-depth D] [--deadline-ms T] [--limit N] [--after B64] [--observe --max-file-bytes N --digest-bytes TOTAL]
+// --observe adds each file's change time and, within the two sizes and half the deadline, the digest of its contents.
 std::string opWalk(const Args &a) {
     need(a, 4); Root root = openRoot(a.positional[0], a.positional[1], a.positional[2]);
     std::string base = relArg(a.positional[3]);
     Fd dir = beneath(root, base, O_RDONLY | O_DIRECTORY, "The folder");
-    Walk walk(a); std::string out = "{\"ok\":true,\"entries\":["; long long emitted = 0; std::string last; bool more = false;
-    walkDir(walk, dir.get(), "", 0, [&](const std::string &path, const std::string &name, const struct stat &st, int) {
+    Walk walk(a); std::string out = "{\"ok\":true,\"entries\":["; long long emitted = 0, digested = 0; std::string last; bool more = false;
+    walkDir(walk, dir.get(), "", 0, [&](const std::string &path, const std::string &name, const struct stat &st, int at) {
         if (!a.glob.empty() && ::fnmatch(a.glob.c_str(), name.c_str(), FNM_PERIOD | (a.icase ? FNM_CASEFOLD : 0)) != 0) return;
         if (emitted >= a.limit) { more = true; walk.stop = "limit"; return; }
         if (emitted++) out += ",";
-        out += "{" + nameField("path", path) + "," + statJson(st) + "}"; last = path;
+        out += "{" + nameField("path", path) + "," + statJson(st);
+        if (a.observe && S_ISREG(st.st_mode)) {
+            out += ",\"changed\":\"" + std::to_string(static_cast<long long>(st.st_ctim.tv_sec)) + "." + std::to_string(st.st_ctim.tv_nsec) + "\"";
+            if (st.st_size <= a.maxFileBytes && digested + st.st_size <= a.digestBytes && Clock::now() < walk.digestUntil) {
+                // A file that goes away or changes hands meanwhile has no digest; the walk goes on.
+                try { struct stat now{}; Fd fd = openRegularAt(at, name, now, "The file"); if (now.st_ino == st.st_ino && now.st_size == st.st_size) { out += ",\"sha256\":" + quote(hashFd(fd.get())); digested += st.st_size; } } catch (const Failure &) {}
+            }
+        }
+        out += "}"; last = path;
     });
-    out += "],\"visited\":" + std::to_string(walk.visited) + ",\"stopped\":" + quote(walk.stop);
+    out += "],\"visited\":" + std::to_string(walk.visited) + ",\"stopped\":" + quote(walk.stop) + ",\"unreadable\":" + std::to_string(walk.unreadable) + ",\"deeper\":" + std::to_string(walk.deeper) + ",\"unread\":[";
+    for (size_t i = 0; i < walk.unread.size(); ++i) out += (i ? "," : "") + quote(base64(reinterpret_cast<const unsigned char *>(walk.unread[i].data()), walk.unread[i].size()));
+    out += "]";
     if (more || (!walk.stop.empty() && !last.empty())) out += ",\"next\":" + quote(base64(reinterpret_cast<const unsigned char *>(last.data()), last.size()));
     return out + "}";
 }
@@ -647,7 +665,7 @@ std::string opSearch(const Args &a) {
         if (matches < a.maxMatches) lastFinished = path; else { full = true; walk.stop = "matches"; lastFinished = path; }
     });
     out += "],\"searched\":" + std::to_string(searched) + ",\"visited\":" + std::to_string(walk.visited) + ",\"skippedLarge\":" + std::to_string(skippedLarge) +
-        ",\"skippedBinary\":" + std::to_string(skippedBinary) + ",\"stopped\":" + quote(walk.stop);
+        ",\"skippedBinary\":" + std::to_string(skippedBinary) + ",\"unreadable\":" + std::to_string(walk.unreadable) + ",\"stopped\":" + quote(walk.stop);
     if ((full || !walk.stop.empty()) && !lastFinished.empty()) out += ",\"next\":" + quote(base64(reinterpret_cast<const unsigned char *>(lastFinished.data()), lastFinished.size()));
     return out + "}";
 }

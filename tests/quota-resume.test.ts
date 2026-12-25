@@ -175,7 +175,7 @@ test('ACCEPTANCE: a Claude task stopped at its five-hour limit continues itself 
   assert.ok(!before.some(m => m.role === 'assistant' && /hit your/.test(m.text)));
   // Waiting is not finishing: no completion notice, inbox entry or approval; the desktop notice names the resume time.
   assert.deepEqual(h.notices.map(n => n.kind), ['quota']);
-  assert.match(h.notices[0].text, /^Claude Code usage limit reached · Resumes at \d{1,2}:\d{2}( [AP]M)?$/);
+  assert.match(h.notices[0].text, /^Claude Code usage limit reached · Resumes(?: [A-Z][a-z]+)? at \d{1,2}:\d{2}( [AP]M)?$/);
   assert.equal(h.core.completions.length, 0); assert.equal(h.core.approvals.size, 0);
   // Every client sees the same wait; the snapshot carries none of its authority or request references.
   const row = h.core.snapshot().sessions.find((r: any) => r.id === s.id) as any;

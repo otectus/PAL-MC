@@ -5,7 +5,7 @@
  */
 import { closing, tokenize, type Token } from './tokens.ts';
 
-export type Language = 'typescript' | 'cpp' | 'qml';
+export type Language = 'typescript' | 'cpp' | 'qml' | 'java' | 'kotlin';
 export type SymbolKind = 'function' | 'class' | 'method' | 'property' | 'type' | 'constant' | 'enum' | 'namespace' | 'component' | 'signal' | 'test';
 export type Confidence = 'read' | 'guess';
 export type CodeSymbol = { name: string; kind: SymbolKind; container: string; line: number; endLine: number; exported: boolean; /** Declared here and defined elsewhere. */ declaration: boolean; signature: string; doc: string; confidence: Confidence; /** Words that occur in it, for searching. */ body: string };
@@ -16,16 +16,16 @@ export type CodeCall = { name: string; receiver: string; how: 'call' | 'new' | '
 export type Parsed = { language: Language; about: string; symbols: CodeSymbol[]; imports: CodeImport[]; calls: CodeCall[]; truncated: boolean };
 export const codeLimits = { symbols: 4000, calls: 20_000, imports: 600, signature: 220, words: 60 };
 
-const byExtension: Record<string, Language> = { '.ts': 'typescript', '.tsx': 'typescript', '.mts': 'typescript', '.cts': 'typescript', '.js': 'typescript', '.mjs': 'typescript', '.cjs': 'typescript', '.jsx': 'typescript', '.cpp': 'cpp', '.cc': 'cpp', '.cxx': 'cpp', '.h': 'cpp', '.hh': 'cpp', '.hpp': 'cpp', '.c': 'cpp', '.qml': 'qml' };
+const byExtension: Record<string, Language> = { '.ts': 'typescript', '.tsx': 'typescript', '.mts': 'typescript', '.cts': 'typescript', '.js': 'typescript', '.mjs': 'typescript', '.cjs': 'typescript', '.jsx': 'typescript', '.cpp': 'cpp', '.cc': 'cpp', '.cxx': 'cpp', '.h': 'cpp', '.hh': 'cpp', '.hpp': 'cpp', '.c': 'cpp', '.qml': 'qml', '.java': 'java', '.kt': 'kotlin' };
 export const languageOf = (path: string): Language | undefined => byExtension[/\.[^./]+$/.exec(path)?.[0].toLowerCase() || ''];
-export const languageNames: Record<Language, string> = { typescript: 'TypeScript and JavaScript', cpp: 'C and C++', qml: 'QML' };
+export const languageNames: Record<Language, string> = { typescript: 'TypeScript and JavaScript', cpp: 'C and C++', qml: 'QML', java: 'Java', kotlin: 'Kotlin' };
 
 const unquote = (text: string) => text.replace(/^['"`]|['"`]$/g, '');
-const controls = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'typeof', 'await', 'async', 'new', 'delete', 'void', 'yield', 'throw', 'do', 'else', 'case', 'in', 'of', 'super', 'import', 'sizeof', 'alignof', 'decltype', 'static_cast', 'dynamic_cast', 'reinterpret_cast', 'const_cast', 'constructor', 'noexcept', 'defined', 'with', 'static_assert', 'explicit', 'operator', 'co_await', 'co_return', 'co_yield']);
+const controls = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'typeof', 'await', 'async', 'new', 'delete', 'void', 'yield', 'throw', 'do', 'else', 'case', 'in', 'of', 'super', 'import', 'sizeof', 'alignof', 'decltype', 'static_cast', 'dynamic_cast', 'reinterpret_cast', 'const_cast', 'constructor', 'noexcept', 'defined', 'with', 'static_assert', 'explicit', 'operator', 'co_await', 'co_return', 'co_yield', 'when', 'synchronized', 'this', 'assert']);
 
 class Reader {
   tokens: Token[]; text: string; parsed: Parsed;
-  constructor(text: string, language: Language) { this.text = text; this.tokens = tokenize(text, language === 'cpp' ? 'cpp' : language === 'qml' ? 'qml' : 'script'); this.parsed = { language, about: (this.tokens[0]?.doc || '').slice(0, 320), symbols: [], imports: [], calls: [], truncated: false }; }
+  constructor(text: string, language: Language) { this.text = text; this.tokens = tokenize(text, language === 'cpp' ? 'cpp' : language === 'qml' ? 'qml' : language === 'java' || language === 'kotlin' ? 'jvm' : 'script'); this.parsed = { language, about: (this.tokens[0]?.doc || '').slice(0, 320), symbols: [], imports: [], calls: [], truncated: false }; }
   is(i: number, text: string) { return this.tokens[i]?.text === text && this.tokens[i].kind !== 'string'; }
   id(i: number) { return this.tokens[i]?.kind === 'id'; }
   private signature(from: number, to: number) { return this.text.slice(this.tokens[from].start, this.tokens[Math.max(from, to)].end).replace(/\s+/g, ' ').trim().slice(0, codeLimits.signature); }
@@ -40,14 +40,14 @@ class Reader {
   call(call: CodeCall) { if (this.parsed.calls.length >= codeLimits.calls) { this.parsed.truncated = true; return; } this.parsed.calls.push(call); }
   import(entry: CodeImport) { if (this.parsed.imports.length < codeLimits.imports && entry.module) this.parsed.imports.push(entry); else this.parsed.truncated = true; }
   /** Calls between two tokens, each given to the innermost symbol whose span holds it. */
-  calls(spans: { symbol: number; from: number; to: number }[]) {
-    const { tokens } = this, ordered = [...spans].sort((a, b) => a.from - b.from || b.to - a.to), open: typeof spans = [];
+  calls(spans: { symbol: number; from: number; to: number; at?: number }[]) {
+    const { tokens } = this, declared = new Set(spans.map(span => span.at ?? -1)), ordered = [...spans].sort((a, b) => a.from - b.from || b.to - a.to), open: typeof spans = [];
     let next = 0;
     for (let i = 0; i < tokens.length; i++) {
       while (next < ordered.length && ordered[next].from <= i) open.push(ordered[next++]);
       while (open.length && open.at(-1)!.to < i) open.pop();
       for (let k = open.length - 1; k >= 0; k--) if (open[k].to < i) open.splice(k, 1);
-      if (tokens[i].kind !== 'id' || controls.has(tokens[i].text)) continue;
+      if (tokens[i].kind !== 'id' || controls.has(tokens[i].text) || declared.has(i)) continue;
       const symbol = open.at(-1)?.symbol ?? -1, before = tokens[i - 1], after = tokens[i + 1];
       let follow = i + 1;
       // A call with type arguments: name<Type>(…). A comparison never closes before a bracket like this.
@@ -272,9 +272,66 @@ function parseQml(r: Reader, name: string) {
   r.calls(spans);
 }
 
+const jvmModifiers = new Set(['public', 'private', 'protected', 'static', 'final', 'abstract', 'native', 'synchronized', 'transient', 'volatile', 'strictfp', 'default', 'sealed', 'internal', 'open', 'override', 'lateinit', 'const', 'suspend', 'inline', 'operator', 'infix', 'data', 'inner', 'companion', 'annotation', 'value', 'tailrec', 'external', 'reified', 'vararg', 'enum']);
+const jvmTypes: Record<string, SymbolKind> = { class: 'class', interface: 'type', record: 'class', enum: 'enum', object: 'class' };
+/** Java and Kotlin: packages, imports, types, members and calls. Types are not resolved, so a call names only its receiver. */
+function parseJvm(r: Reader, kotlin: boolean) {
+  const spans: { symbol: number; from: number; to: number; at?: number }[] = [], { tokens } = r;
+  const note = (value: Parameters<Reader['add']>[0]) => { const symbol = r.add(value); if (symbol >= 0) spans.push({ symbol, from: value.from, to: value.to, at: tokens.findIndex((token, k) => k >= value.from && k <= value.to && token.kind === 'id' && token.text === value.name && (r.is(k + 1, '(') || value.kind !== 'method' && value.kind !== 'function')) }); return symbol; };
+  const generics = (i: number, stop: number) => { if (!r.is(i, '<')) return i; let depth = 0; for (let k = i; k <= stop; k++) { if (r.is(k, '<')) depth++; else if (r.is(k, '>') && !--depth) return k + 1; else if (r.is(k, ';') || r.is(k, '{')) return i; } return i; };
+  const annotation = (i: number) => { let k = i + 1; if (r.id(k) && r.is(k + 1, ':')) k += 2; while (r.id(k) && r.is(k + 1, '.')) k += 2; if (r.is(k + 1, '(') && tokens[k + 1].start === tokens[k].end) k = closing(tokens, k + 1); return k + 1; };
+  /** The end of a member without a body: its semicolon, or in Kotlin the line on which nothing is open any more. */
+  const endOf = (i: number, stop: number) => { for (let k = i; k <= stop; k++) { const token = tokens[k]; if (token.kind === 'punct' && ['(', '[', '{'].includes(token.text)) { k = Math.min(closing(tokens, k), stop); } else if (r.is(k, ';')) return k; else if (r.is(k, '}')) return k - 1; const next = tokens[k + 1]; if (kotlin && next && next.line > tokens[k].line && !['.', '?.', '?', ':', '=', '+', '-', '&&', '||', ','].includes(next.text) && !['=', ',', '+', '&&', '||', '->', ':', '.'].includes(tokens[k].text)) return k; } return stop; };
+  const scope = (from: number, to: number, container: string, inEnum = false) => {
+    let constants = inEnum;
+    for (let i = from; i <= to; i++) {
+      const first = i; let exported = kotlin;
+      if (r.is(i, 'package') && !container) { while (i <= to && !r.is(i, ';') && tokens[i + 1]?.line === tokens[i].line) i++; continue; }
+      if (r.is(i, 'import') && !container) {
+        const line = tokens[i].line, parts: string[] = []; let k = i + 1, fixed = false, local = '';
+        for (; k <= to && tokens[k].line === line && !r.is(k, ';'); k++) { if (r.is(k, 'static') && !parts.length) fixed = true; else if (r.is(k, 'as') && r.id(k + 1)) { local = tokens[k + 1].text; k++; } else if (r.id(k) || r.is(k, '*')) parts.push(tokens[k].text); }
+        const last = parts.at(-1) || '', module = (last === '*' || fixed ? parts.slice(0, -1) : parts).join('.'); r.import({ module, names: [{ imported: last, local: local || last }], line }); i = r.is(k, ';') ? k : k - 1; continue;
+      }
+      // Constants come first in an enum, each with optional arguments and a body.
+      if (constants) { if (r.is(i, '@')) { i = annotation(i) - 1; continue; } if (r.id(i)) { let k = i; if (r.is(k + 1, '(')) k = closing(tokens, k + 1); const open = r.is(k + 1, '{') ? k + 1 : -1; if (open > 0) k = closing(tokens, open); note({ name: tokens[i].text, kind: 'constant', container, from: i, to: k, head: i, exported: true }); if (open > 0) scope(open + 1, k - 1, tokens[i].text); i = k; continue; } if (r.is(i, ';')) constants = false; continue; }
+      while (i <= to && (r.is(i, '@') && !r.is(i + 1, 'interface') || r.id(i) && jvmModifiers.has(tokens[i].text) && !(tokens[i].text === 'enum' && r.id(i + 1) && !kotlin) && !r.is(i + 1, '(') && !r.is(i + 1, '=') && !r.is(i + 1, ';'))) { if (r.is(i, '@')) { i = annotation(i); continue; } if (tokens[i].text === 'public') exported = true; if (tokens[i].text === 'private' || tokens[i].text === 'internal') exported = false; if (tokens[i].text === 'companion' && r.is(i + 1, 'object') && !r.id(i + 2)) break; i++; }
+      if (i > to) return;
+      if (r.is(i, '@') && r.is(i + 1, 'interface')) i++;
+      const word = r.id(i) ? tokens[i].text : '';
+      if (word === 'companion') { const open = i + 2; if (r.is(open, '{')) { const end = closing(tokens, open); scope(open + 1, end - 1, container); i = end; continue; } }
+      if (jvmTypes[word] && r.id(i + 1) && !(word === 'record' && !r.is(generics(i + 2, to), '('))) {
+        const name = tokens[i + 1].text; let k = i + 2, base = -1;
+        for (; k <= to; k++) { if (r.is(k, '{') || r.is(k, ';')) break; if (r.is(k, '(')) k = closing(tokens, k); else if (r.is(k, '<')) k = Math.max(k, generics(k, to) - 1); if (base < 0 && (r.is(k, 'extends') || r.is(k, 'implements') || kotlin && r.is(k, ':'))) base = k; if (kotlin && tokens[k + 1]?.line > tokens[k].line && !r.is(k + 1, '{') && !r.is(k + 1, ':') && !r.is(k, ',') && !r.is(k, ':')) { k++; break; } }
+        const body = r.is(k, '{'), end = body ? closing(tokens, k) : Math.min(k, to), isEnum = word === 'enum' || kotlin && tokens.slice(first, i).some(item => item.text === 'enum'), symbol = note({ name, kind: isEnum ? 'enum' : jvmTypes[word], container, from: first, to: body ? end : Math.max(first, k - 1), head: k - 1, exported });
+        if (base > 0) for (let b = base; b < k; b++) { if (r.is(b, '<')) { b = Math.max(b, generics(b, k) - 1); continue; } if (r.is(b, '(')) { b = closing(tokens, b); continue; } if (r.id(b) && !['extends', 'implements', 'permits'].includes(tokens[b].text) && !r.is(b + 1, '.')) r.call({ name: tokens[b].text, receiver: '', how: 'extends', line: tokens[b].line, symbol }); }
+        if (body) scope(k + 1, end - 1, name, isEnum); i = body ? end : Math.max(i, k - 1); continue;
+      }
+      if (kotlin && word === 'fun') {
+        let k = generics(i + 1, to); while (r.id(k) && (r.is(k + 1, '.') || r.is(k + 1, '<') && r.is(generics(k + 1, to), '.'))) k = generics(k + 1, to) + 1;
+        if (r.id(k) && r.is(k + 1, '(')) { const params = closing(tokens, k + 1); let body = params + 1; while (body <= to && !r.is(body, '{') && !r.is(body, '=') && (body === params + 1 ? r.is(body, ':') : tokens[body].line === tokens[params].line)) body++; const open = r.is(body, '{') || r.is(body, '='), end = r.is(body, '{') ? closing(tokens, body) : r.is(body, '=') ? endOf(body + 1, to) : body - 1; note({ name: tokens[k].text, kind: container ? 'method' : 'function', container, from: first, to: end, head: open ? body - 1 : end, exported, declaration: !open }); i = end; continue; }
+      }
+      if (kotlin && (word === 'val' || word === 'var')) { const end = endOf(i, to), name = r.id(i + 1) ? tokens[i + 1].text : ''; if (name) note({ name, kind: container ? 'property' : 'constant', container, from: first, to: end, head: Math.min(end, i + 12), exported }); i = end; continue; }
+      if (kotlin) { if (tokens[i].kind === 'punct' && ['(', '[', '{'].includes(tokens[i].text)) i = closing(tokens, i); continue; }
+      // A Java member: a type, a name, then parameters or an initializer.
+      i = generics(i, to);
+      let k = i, name = -1;
+      for (; k <= to; k++) { if (r.is(k, '<')) { const next = generics(k, to); if (next > k) { k = next - 1; continue; } } if (r.is(k, '@')) { k = annotation(k) - 1; continue; } if (r.id(k)) { name = k; continue; } if (r.is(k, '.') || r.is(k, '[') || r.is(k, ']') || r.is(k, '...')) continue; break; }
+      if (name >= 0 && r.is(k, '(')) {
+        const params = closing(tokens, k); let body = params + 1; while (body <= to && !r.is(body, '{') && !r.is(body, ';')) { if (r.is(body, '(')) body = closing(tokens, body); body++; }
+        const open = r.is(body, '{'), end = open ? closing(tokens, body) : Math.min(body, to); note({ name: tokens[name].text, kind: 'method', container, from: first, to: end, head: Math.max(first, body - 1), exported, declaration: !open }); i = end; continue;
+      }
+      if (name >= 0 && (r.is(k, '=') || r.is(k, ';') || r.is(k, ','))) { const end = endOf(k, to), fixed = tokens.slice(first, name).some(item => item.text === 'final') && tokens.slice(first, name).some(item => item.text === 'static'); note({ name: tokens[name].text, kind: fixed ? 'constant' : 'property', container, from: first, to: end, head: Math.min(end, k + 8), exported }); i = end; continue; }
+      if (r.is(k, '{') || r.is(k, '(')) { i = closing(tokens, k); continue; }
+      i = Math.max(i, k);
+    }
+  };
+  scope(0, tokens.length - 1, '');
+  r.calls(spans);
+}
+
 export function parseSource(path: string, text: string): Parsed | undefined {
   const language = languageOf(path); if (!language) return undefined;
   const reader = new Reader(text, language);
-  if (language === 'typescript') parseScript(reader); else if (language === 'cpp') parseCpp(reader); else parseQml(reader, path.split('/').at(-1)!.replace(/\.qml$/, ''));
+  if (language === 'typescript') parseScript(reader); else if (language === 'cpp') parseCpp(reader); else if (language !== 'qml') parseJvm(reader, language === 'kotlin'); else parseQml(reader, path.split('/').at(-1)!.replace(/\.qml$/, ''));
   return reader.parsed;
 }

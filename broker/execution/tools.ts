@@ -3,8 +3,10 @@
  * runtime and how each limit is enforced before they run; a bounded Code Lab permission the user gave can
  * cover Code Lab runs, never commands. Git tools only read.
  */
-import { lineDiff } from '../file-proposals.ts';
+import { lineDiff } from '../text-diff.ts';
 import { validateProgram } from './program.ts';
+import { looksLikeCredential, variableName } from './host.ts';
+import { reviewable } from '../permissions.ts';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { completed, declined, failed, routeAllowed, type ToolResultV1 } from '../tools/contracts.ts';
@@ -27,7 +29,7 @@ export function registerAnalysisTools(workbench: Workbench) {
   };
   const runResult = (operation: any): ToolResultV1 => {
     const d = operation.details || {};
-    const data = { ...describeOperation(operation), exitCode: d.exitCode, durationMs: d.durationMs, stdout: String(d.stdout || '').slice(0, 16000), stderr: String(d.stderr || '').slice(0, 8000), ...(d.truncated ? { outputTruncated: true } : {}), ...(d.outputProblem ? { outputProblem: d.outputProblem } : {}), ...(d.changedFiles ? { changedFiles: d.changedFiles, changeNote: d.changeNote } : {}) };
+    const data = { ...describeOperation(operation), exitCode: d.exitCode, durationMs: d.durationMs, stdout: String(d.stdout || '').slice(0, 16000), stderr: String(d.stderr || '').slice(0, 8000), ...(d.truncated ? { outputTruncated: true } : {}), ...(d.outputProblem ? { outputProblem: d.outputProblem } : {}), ...(d.changedFiles ? { changedFiles: d.changedFiles, changeCoverage: d.changeCoverage, changeCounts: d.changeCounts, ...(d.changesOmitted ? { changesOmitted: d.changesOmitted } : {}), ...(d.changesUnverified ? { changesUnverified: d.changesUnverified } : {}), changeNote: d.changeNote } : {}) };
     return operation.state === 'completed' ? completed(`Finished with exit status ${d.exitCode}${operation.results.length ? `; ${operation.results.length} output file${operation.results.length === 1 ? '' : 's'} kept as artifacts` : ''}. A finished run is not proof that its conclusion is right.`, data, { ...(operation.results.length ? { artifacts: operation.results } : {}), operationId: operation.id })
       : { schema: 1, status: 'failed', summary: operation.error?.message || `The run ended ${operation.state}.`, data, operationId: operation.id, ...(operation.results.length ? { artifacts: operation.results } : {}), error: { code: operation.error?.code || operation.state, message: operation.error?.message || operation.state, retry: 'explicit' } };
   };
@@ -159,19 +161,25 @@ export function registerAnalysisTools(workbench: Workbench) {
   registry.register({
     name: 'host_run', family: 'host', core: true, effects: { execute: true, write: true },
     description: 'Run a shell command (Bash by default) on the user’s computer as their desktop account, in a workspace folder of this conversation. Not isolated: it can read and change anything that account can, use the network and installed tools. Use it for builds, tests, git and system commands the user asked for. Output is bounded (256 KiB per stream); give a time limit for long work. The user may review each command before it runs.',
-    input: z.strictObject({ command: z.string().min(1).max(64 * 1024), shell: z.enum(['bash', 'sh', 'fish', 'zsh']).optional(), rootId: id.optional(), cwd: z.string().max(4096).optional(), timeoutSeconds: z.int().min(5).max(1800).optional(), purpose: z.string().min(1).max(300) }),
+    input: z.strictObject({ command: z.string().min(1).max(64 * 1024), shell: z.enum(['bash', 'sh', 'fish', 'zsh']).optional(), rootId: id.optional(), cwd: z.string().max(4096).optional(), timeoutSeconds: z.int().min(5).max(1800).optional(), purpose: z.string().min(1).max(300),
+      environment: z.array(z.string().regex(variableName)).max(20).optional().describe('Names of extra environment variables the command needs, such as an account token. The user is asked about each; ordinary ones like PATH and JAVA_HOME are always there.') }),
     available: session => workbench.families(session).has('host') ? (workbench.roots.list(session.id).length ? '' : 'Choose a workspace folder for this conversation first') : 'Host commands are not turned on for this conversation',
     run: guard(async ({ sessionId, signal, turnId }, args) => {
       const root = args.rootId ? workbench.roots.get(sessionId, args.rootId) : workbench.roots.primary(sessionId) || workbench.roots.list(sessionId)[0];
       if (!root) return failed('no_root', 'No workspace folder is chosen', 'never');
       if (!routeAllowed((await workbench.route(sessionId, signal)).route, root.policy.destinations)) return failed('destination', `${root.name}’s contents may not be sent to this conversation’s model, so its command output cannot be either`, 'never');
       const cwd = args.cwd ? normalizePath(args.cwd, root.path) : '', shell = args.shell || 'bash';
-      const answer = await workbench.core.approval(sessionId, { kind: 'cli', title: `Run on this computer: ${args.command.replace(/\s+/g, ' ').slice(0, 80)}?`,
-        detail: [`Purpose: ${args.purpose}`, `Shell: ${shell} (your desktop account, not isolated)`, `Folder: ${root.path}${cwd ? '/' + cwd : ''}`, `Time limit: ${args.timeoutSeconds || 300} s`, '', args.command.slice(0, 8000) + (args.command.length > 8000 ? '\n…' : '')].join('\n'),
-        choices: ['allow', 'deny'], fields: { reviewComplete: args.command.length <= 8000, root: root.id } });
+      const extra = [...new Set((args.environment || []) as string[])].filter(name => process.env[name] !== undefined);
+      // The whole command is in the review and is what runs; the digest ties the two together.
+      const digest = createHash('sha256').update(JSON.stringify([root.id, root.path, cwd, shell, args.command, extra])).digest('hex');
+      const fields = { reviewComplete: true, root: root.id, digest, ...(extra.length ? { explicit: true } : {}) };
+      const answer = await workbench.core.approval(sessionId, { kind: 'cli', title: `Run on this computer: ${reviewable(args.command.replace(/\s+/g, ' ').slice(0, 80))}?`,
+        detail: [`Purpose: ${reviewable(args.purpose)}`, `Shell: ${shell} (your desktop account, not isolated)`, `Folder: ${root.path}${cwd ? '/' + cwd : ''}`, `Time limit: ${args.timeoutSeconds || 300} s`,
+          ...(extra.length ? [`Also receives these variables: ${extra.map(name => name + (looksLikeCredential(name) ? ' (looks like an account key)' : '')).join(', ')}`] : []), `Command (${args.command.length.toLocaleString('en')} characters):`, '', reviewable(args.command)].join('\n'),
+        choices: ['allow', 'deny'], fields });
       if (answer.choice !== 'allow') return declined(answer.cancelled ? 'Stopped before the command ran.' : 'The user declined this command. Do not run it again without a new request.');
-      if (answer.automatic && !workbench.core.automaticallyApprove(sessionId, { kind: 'cli', choices: ['allow'] })) return declined('Automatic approval ended before the command ran.');
-      return runResult(await lab().hostCommand(sessionId, root, { program: { kind: 'shell', shell, command: args.command }, cwd, timeoutSeconds: args.timeoutSeconds, origin: 'model', turnId, signal }));
+      if (answer.automatic && !workbench.core.automaticallyApprove(sessionId, { kind: 'cli', choices: ['allow'], fields })) return declined('Automatic approval ended before the command ran.');
+      return runResult(await lab().hostCommand(sessionId, root, { program: { kind: 'shell', shell, command: args.command }, cwd, environment: extra, timeoutSeconds: args.timeoutSeconds, origin: 'model', turnId, signal }));
     }),
   });
   const gitTool = (name: string, description: string, input: z.ZodObject<any>, argv: (args: any) => string[]) => registry.register({

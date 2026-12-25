@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url';
 
 export class WorkspaceError extends Error {
   code: string;
-  constructor(code: string, message: string) { super(message); this.code = code; }
+  /** The helper started but gave no usable answer, so the operation may or may not have taken effect. */
+  ambiguous: boolean;
+  constructor(code: string, message: string, ambiguous = false) { super(message); this.code = code; this.ambiguous = ambiguous; }
 }
 /** A root as the helper sees it: its canonical path and the identity recorded when it was chosen. */
 export type RootHandle = { path: string; dev: string; ino: string };
@@ -38,7 +40,11 @@ export function confinementProblem(): Promise<string> {
 }
 
 export type RunOptions = { input?: Buffer; timeoutMs?: number; signal?: AbortSignal; maxOutput?: number };
-/** Runs one helper operation. Expected failures become WorkspaceError with the helper's code. */
+/**
+ * Runs one helper operation. Expected failures become WorkspaceError with the helper's code; a lost, cut-off or
+ * unreadable answer is marked ambiguous. After a kill the promise settles once the helper is gone (bounded), so
+ * whoever inspects the files next does not race it.
+ */
 export function run<T = any>(args: string[], options: RunOptions = {}): Promise<T> {
   const helper = helperPath();
   if (!helper) return Promise.reject(new WorkspaceError('unavailable', 'PAL’s workspace helper (pal-workspacefs) is not installed. Rebuild or reinstall PAL to use file tools.'));
@@ -50,21 +56,25 @@ export function run<T = any>(args: string[], options: RunOptions = {}): Promise<
     const limit = options.maxOutput ?? 32 * 1024 * 1024;
     const finish = (error: Error | null, value?: T) => {
       if (settled) return; settled = true; clearTimeout(timer); options.signal?.removeEventListener('abort', abort);
-      if (error) { if (child.exitCode === null) child.kill('SIGKILL'); reject(error); } else resolve(value as T);
+      if (!error) return resolve(value as T);
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return reject(error);
+      const gone = () => { clearTimeout(waiting); reject(error); }, waiting = setTimeout(gone, 2000);
+      child.once('exit', gone); child.kill('SIGKILL'); child.stdout.destroy(); child.stderr.destroy();
     };
     const abort = () => finish(options.signal?.reason instanceof Error ? options.signal.reason : new Error('Stopped'));
-    const timer = setTimeout(() => finish(new WorkspaceError('timeout', 'The file operation took too long and was stopped')), options.timeoutMs ?? 30_000);
+    const timer = setTimeout(() => finish(new WorkspaceError('timeout', 'The file operation took too long and was stopped', true)), options.timeoutMs ?? 30_000);
     options.signal?.addEventListener('abort', abort, { once: true });
-    child.stdout.on('data', (chunk: Buffer) => { size += chunk.length; if (size > limit) finish(new WorkspaceError('too-large', 'The file operation returned more data than allowed')); else chunks.push(chunk); });
+    child.stdout.on('data', (chunk: Buffer) => { size += chunk.length; if (size > limit) finish(new WorkspaceError('too-large', 'The file operation returned more data than allowed', true)); else chunks.push(chunk); });
     child.stderr.on('data', (chunk: Buffer) => { if (errorText.length < 2000) errorText += chunk.toString(); });
-    child.on('error', error => finish(new WorkspaceError('unavailable', 'PAL’s workspace helper could not start: ' + error.message)));
+    child.on('error', error => finish(new WorkspaceError('unavailable', 'PAL’s workspace helper could not start: ' + error.message, child.pid !== undefined)));
     child.stdin.on('error', () => {});
     child.on('close', code => {
       if (settled) return;
-      if (code !== 0) return finish(new WorkspaceError('helper-failed', 'PAL’s workspace helper failed' + (errorText ? ': ' + errorText.trim().slice(0, 300) : '')));
+      if (code !== 0) return finish(new WorkspaceError('helper-failed', 'PAL’s workspace helper failed' + (errorText ? ': ' + errorText.trim().slice(0, 300) : ''), true));
       let value: any;
-      try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return finish(new WorkspaceError('helper-failed', 'PAL’s workspace helper returned an unreadable result')); }
-      if (value?.ok !== true) return finish(new WorkspaceError(String(value?.code || 'failed'), String(value?.message || 'The file operation failed')));
+      try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return finish(new WorkspaceError('helper-failed', 'PAL’s workspace helper returned an unreadable result', true)); }
+      if (value?.ok === false && value.code) return finish(new WorkspaceError(String(value.code), String(value.message || 'The file operation failed')));
+      if (value?.ok !== true) return finish(new WorkspaceError('helper-failed', 'PAL’s workspace helper returned an unreadable result', true));
       finish(null, value);
     });
     child.stdin.end(options.input || Buffer.alloc(0));

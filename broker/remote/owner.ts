@@ -1,3 +1,4 @@
+import { releaseCredentialIds } from '../credentials.ts';
 import { randomUUID } from 'node:crypto';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -134,7 +135,12 @@ export class OwnerOps {
       case 'owner.mc.profile.get':
         return await this.core.minecraft.getProfile();
       case 'owner.mc.profile.save':
-        return await this.core.minecraft.saveProfile(p.profile);
+        // Clients of this operation send the fields they can show; the others are not theirs to delete.
+        return await this.core.minecraft.saveProfile(p.profile, { keepOmitted: true });
+      case 'owner.mc.profile.patch':
+        return await this.core.minecraft.patchProfile({ set: p.set, clear: p.clear, expectedRevision: p.expectedRevision, recover: p.recover });
+      case 'owner.mc.links.select':
+        return this.core.minecraft.selectLink(p.id);
 
       // ── Workbench: folders and files ─────────────────────────────────────────────────────────
       case 'workbench.roots': this.session(device, p.sessionId); return this.rpc('workspace.roots', { sessionId: p.sessionId });
@@ -290,7 +296,7 @@ export class OwnerOps {
         const credentials = this.core.credentials.status();
         return { revision: this.core.store.get('settingsRevision', '0'), settings: this.settingsView(), families: settingsFamilies,
           customToolCredentials: this.core.customTools.snapshot().filter(tool => tool.credential !== 'none'),
-          credentials: Object.fromEntries(Object.entries(credentials).map(([provider, value]: [string, any]) => [provider, { configured: !!value.configured, source: value.source, ...(value.boundTo ? { boundTo: value.boundTo } : {}) }])) };
+          credentials: Object.fromEntries(Object.entries(credentials).filter(([provider]) => !(releaseCredentialIds as readonly string[]).includes(provider)).map(([provider, value]: [string, any]) => [provider, { configured: !!value.configured, source: value.source, ...(value.boundTo ? { boundTo: value.boundTo } : {}) }])) };
       }
       case 'owner.settings.patch': {
         const allowed = settingsFamilies[p.family as SettingsFamily] as readonly string[];

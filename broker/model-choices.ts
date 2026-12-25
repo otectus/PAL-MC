@@ -80,7 +80,7 @@ export class ModelChoiceList {
     if (p.operation === 'inference' && (p.provider !== 'huggingface' || !p.task)) throw new Error('Choose a Hugging Face task');
     const suggested = named[p.operation]?.[p.provider] || [];
     const merged = (models: ModelOption[], live: boolean, problem?: string): ModelChoices => ({ live, ...((models as { unlisted?: boolean }).unlisted ? { unlisted: true, problem: unlisted } : problem ? { problem } : {}),
-      models: [...models, ...suggested.filter(id => !models.some(model => model.id === id || model.id === id + ':latest')).map(id => option(id, { detail: live ? 'Named by PAL; not in this account’s list' : 'Named by PAL' }))] });
+      models: [...models, ...suggested.filter(id => !models.some(model => model.id === id || model.id === id + ':latest')).map(id => option(id, { detail: live || models.length ? 'Named by PAL; not in this account’s list' : 'Named by PAL' }))] });
     if (p.provider === 'voyage') return merged([], true);
     const key = this.key(p), kept = this.kept.get(key), fresh = !p.refresh && kept && Date.now() - kept.at < modelChoiceLimits.keptMs ? kept.models : this.stated(p);
     if (fresh) return merged(fresh, true);
@@ -90,7 +90,11 @@ export class ModelChoiceList {
       // An account changed while its list was on the way has another key; the old list is nobody's.
       if (this.key(p) === key) { this.kept.delete(key); this.kept.set(key, { at: Date.now(), models }); if (this.kept.size > modelChoiceLimits.kept) this.kept.delete(this.kept.keys().next().value!); }
       return merged(models, true);
-    } catch (error) { return merged([], false, said(error)); }
+    } catch (error) {
+      // The key names the account and its credential, so what it listed before is still this account's.
+      const older = this.key(p) === key ? this.kept.get(key) : undefined;
+      return older ? merged(older.models, false, `${said(error)} This is the list from ${new Date(older.at).toLocaleString()}.`) : merged([], false, said(error));
+    }
   }
 
   /** What is asked, of which account and with which credential: a changed key or endpoint is another list. */

@@ -87,10 +87,14 @@ async function reasoningRefused(response: Response) {
 }
 
 async function json(response: Response, limit = 4 * 1024 * 1024, what = 'model catalog'): Promise<any> {
-  let text = ''; const decoder = new TextDecoder();
+  return (await jsonPage(response, limit, what)).value;
+}
+/** One JSON answer and how many bytes it took on the wire. */
+async function jsonPage(response: Response, limit: number, what: string): Promise<{ value: any; bytes: number }> {
+  const chunks: Uint8Array[] = []; let bytes = 0;
   if (!response.body) throw new Error(`Empty ${what}`);
-  for await (const chunk of response.body) { text += decoder.decode(chunk, { stream: true }); if (text.length > limit) throw new Error(`The ${what} exceeded the size limit`); }
-  try { return JSON.parse(text + decoder.decode()); } catch { throw new Error(`The provider returned an invalid ${what}`); }
+  for await (const chunk of response.body) { bytes += chunk.byteLength; if (bytes > limit) throw new Error(`The ${what} exceeded the size limit`); chunks.push(chunk); }
+  try { return { value: JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')), bytes }; } catch { throw new Error(`The provider returned an invalid ${what}`); }
 }
 /** A bounded read of an account’s own page, such as a key’s. */
 export async function apiGet(provider: ApiProvider, access: ApiAccess, path: string, signal: AbortSignal) { return json(await request(provider, access, path, signal), 256 * 1024, 'account page'); }
@@ -144,7 +148,7 @@ function catalogOperationsFor(provider:ApiProvider,id:string,entry:any):CatalogO
   const methods:string[]=Array.isArray(entry.supportedGenerationMethods)?entry.supportedGenerationMethods:[];
   const declared=String(entry.type||entry.pipeline_tag||'').toLowerCase(),name=id.toLowerCase();
   const operations:CatalogOperation[]=[];
-  if(entry.architecture?.output_modalities?.includes('image')||entry.output_modalities?.includes('image'))operations.push('image.generate');
+  if([entry.architecture?.output_modalities,entry.output_modalities].some(items=>Array.isArray(items)&&items.includes('image')))operations.push('image.generate');
   if (/(?:^|[\s_/-])deep[-_ ]research(?:$|[\s_/-])/.test(name+' '+declared)) operations.push('research');
   if(methods.includes('embedContent')||/embed|feature-extraction/.test(declared+' '+name))operations.push('embed');
   if(/\bwhisper|transcrib|speech-to-text/.test(name+' '+declared))operations.push('speech.transcribe');
@@ -157,28 +161,36 @@ function catalogOperationsFor(provider:ApiProvider,id:string,entry:any):CatalogO
   if(!operations.length && (provider!=='google'||methods.includes('generateContent')))operations.push('chat');
   return operations;
 }
-export async function apiModels(provider: ApiProvider, access: ApiAccess, operation:CatalogOperation='chat'): Promise<ModelOption[]> {
+/** What one catalog may cost: all its pages together, and the longest one of them may take. */
+export const catalogLimits = { pages: 30, pageMs: 20_000, wholeMs: 60_000, pageBytes: 4 * 1024 * 1024, bytes: 16 * 1024 * 1024, records: 20_000 };
+/** The models an account offers for one operation. `signal` ends the whole enumeration, whichever page it is on. */
+export async function apiModels(provider: ApiProvider, access: ApiAccess, operation:CatalogOperation='chat', signal?: AbortSignal, limits = catalogLimits): Promise<ModelOption[]> {
   const definition = getProviderDefinition(provider);
   if (definition.catalog.strategy === 'manifest' && provider==='perplexity' && (operation==='chat'||operation==='research')) {
     return perplexityPresets.map(({id,label})=>({id:'preset:'+id,displayName:label,description:'Perplexity Agent effort · '+id,
       efforts:[],defaultEffort:'',isDefault:id==='fast',cloud:true}));
   }
   if (definition.catalog.strategy !== 'endpoint') return Object.assign([] as ModelOption[], { unlisted: true });
-  const models: ModelOption[] = [], seen = new Set<string>(); let cursor = '';
-  for (let page = 0; page < 30; page++) {
+  const models: ModelOption[] = [], seen = new Set<string>(), ids = new Set<string>(); let cursor = '', bytes = 0, records = 0;
+  const whole = AbortSignal.timeout(limits.wholeMs), ending = signal ? AbortSignal.any([signal, whole]) : whole;
+  const late = (error: unknown): never => { signal?.throwIfAborted(); if (whole.aborted) throw new Error(`The model catalog took longer than ${Math.ceil(limits.wholeMs / 1000)} seconds`); throw error; };
+  for (let page = 0; page < limits.pages; page++) {
     const path = provider === 'google' ? `models?pageSize=1000${cursor ? '&pageToken=' + encodeURIComponent(cursor) : ''}`
       : provider === 'anthropic' ? `models?limit=100${cursor ? '&after_id=' + encodeURIComponent(cursor) : ''}` : provider==='openrouter'?openRouterList(operation):definition.catalog.path || 'models';
     let response: Response;
-    try { response = await request(provider, access, path, AbortSignal.timeout(20000)); }
+    try { response = await request(provider, access, path, AbortSignal.any([ending, AbortSignal.timeout(limits.pageMs)])); }
     catch (error) {
+      if (ending.aborted) late(error);
       if (definition.catalog.manual && error instanceof HttpStatusError && error.status === 404) return Object.assign([] as ModelOption[], { unlisted: true });
       throw error;
     }
-    const value = await json(response), entries = provider === 'google' ? value.models : value.data || value.models;
+    const answer = await jsonPage(response, Math.min(limits.pageBytes, limits.bytes - bytes), 'model catalog').catch(late), value = answer.value, entries = provider === 'google' ? value?.models : value?.data || value?.models; bytes += answer.bytes;
     if (!Array.isArray(entries)) throw new Error('Invalid API model catalog');
+    if ((records += entries.length) > limits.records) throw new Error(`The model catalog lists more than ${limits.records.toLocaleString('en-US')} models`);
     for (const entry of entries) {
-      const id = provider === 'google' ? entry.name?.replace(/^models\//, '') : entry.id || entry.name;
-      if (typeof id !== 'string' || !id || models.some(model => model.id === id)) continue;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const named = provider === 'google' ? entry.name : entry.id || entry.name, id = typeof named !== 'string' || named.length > 512 ? '' : provider === 'google' ? named.replace(/^models\//, '') : named;
+      if (!id || ids.has(id)) continue; ids.add(id);
       if(provider==='openrouter'&&!openRouterServes(entry,operation))continue;
       // A router that may answer with a picture still holds conversations; what it serves says so better than what it writes.
       if(!(provider==='openrouter'&&openRouterSorted(operation))&&!catalogOperationsFor(provider,id,provider==='openrouter'&&Array.isArray(entry.endpoints)?{...entry,architecture:undefined}:entry).includes(operation))continue;
@@ -192,10 +204,11 @@ export async function apiModels(provider: ApiProvider, access: ApiAccess, operat
       const subset=(items:unknown)=>Array.isArray(items)?items.filter((v):v is string=>typeof v==='string'&&v.length<=80).slice(0,80):[];
       const pricing=provider==='openrouter'?catalogPricing(entry.pricing):undefined,expires=provider==='openrouter'&&/^\d{4}-\d\d-\d\d$/.test(String(entry.expiration_date||''))?String(entry.expiration_date):undefined;
       const stated={...(provider==='openrouter'?{inputModalities:subset(entry.architecture?.input_modalities),outputModalities:subset(entry.architecture?.output_modalities),supportedParameters:subset(entry.supported_parameters)}:{}),...(pricing?{pricing}:{}),...(freeModel(pricing)?{free:true}:{}),...(expires?{expires}:{}),...(Number.isSafeInteger(context)&&context>0?{contextLength:context}:{})},detail=modelFacts({...stated,...(operation==='chat'?{outputModalities:undefined}:{}),...(operation==='chat'||operation==='research'||operation==='embed'?{}:{pricing:undefined})});
-      models.push({ ...stated,...(detail?{detail}:{}),id, displayName: entry.display_name || entry.displayName || entry.name || id, description: String(entry.description || apiLabel(provider, access)).slice(0,600), efforts, defaultEffort: '', isDefault: false, cloud: true,
+      models.push({ ...stated,...(detail?{detail}:{}),id, displayName: ([entry.display_name, entry.displayName, entry.name].find(name => typeof name === 'string' && name) || id).slice(0, 200), description: String(entry.description || apiLabel(provider, access)).slice(0,600), efforts, defaultEffort: '', isDefault: false, cloud: true,
         capabilities: catalogCapabilities(provider, entry), ...(Number.isSafeInteger(ceiling) && ceiling > 0 ? { maxOutputTokens: ceiling } : {}) });
     }
     cursor = provider === 'google' ? value.nextPageToken || '' : provider === 'anthropic' && value.has_more ? value.last_id || '' : '';
+    if (typeof cursor !== 'string' || cursor.length > 4096) throw new Error('The API model catalog has an invalid pagination cursor');
     if (!cursor) return models.sort((a, b) => a.id.localeCompare(b.id));
     if (seen.has(cursor)) throw new Error('The API model catalog repeated its pagination cursor');
     seen.add(cursor);

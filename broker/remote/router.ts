@@ -3,14 +3,15 @@ import { compactModels } from '../model-catalog.ts';
 import { randomUUID, createHmac } from 'node:crypto';
 import { realpath, readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
-import { basename, isAbsolute, relative } from 'node:path';
+import { basename, relative } from 'node:path';
+import { isInside } from '../paths.ts';
 import { sessionTitle, type Core } from '../core.ts';
 import type { Session, Approval, CompatibleEndpoint } from '../types.ts';
 import { workbenchFamilies, type WorkbenchFamily } from '../tools/contracts.ts';
 import { ordinarySettings, remoteError, busy } from '../execution.ts';
 import type { RemoteExecution } from '../execution.ts';
 import { quotaView } from '../quota.ts';
-import { categoryEnabled } from '../permissions.ts';
+import { categoryEnabled, reviewComplete } from '../permissions.ts';
 import { actionDefinitions, validateAction, applications, windows, audioStatus, mediaStatus, desktopAction } from '../desktop.ts';
 import { ollamaHost, ollamaModels } from '../ollama.ts';
 import { isApiProvider, providerTraits, type ProviderId } from '../provider-catalog.ts';
@@ -28,8 +29,16 @@ import { OwnerOps } from './owner.ts';
 import { ownerOperations } from './owner-schemas.ts';
 import { Transfers } from './transfers.ts';
 import { TerminalOps } from '../terminal/remote.ts';
+import { localTarget, type TargetRequest } from '../minecraft/access.ts';
+import { projectReport } from '../minecraft/evidence.ts';
+import { redactText } from '../minecraft/redact.ts';
+import type { LinkGrant } from '../minecraft/types.ts';
 
 const dependencyCategory: Record<string, string> = { grim: 'capture', satty: 'capture', wpctl: 'audio', busctl: 'media', 'gtk-launch': 'apps', 'xdg-open': 'files', hyprctl: 'windows' };
+
+/** A phone with limited access sees which file is meant, not where this computer keeps it. */
+const withoutLocations = (value: any, folders: string[]): any => typeof value === 'string' ? redactText(folders.reduce((text, folder) => text.replaceAll(folder, basename(folder)), value), value.length + 1)
+  : Array.isArray(value) ? value.map(item => withoutLocations(item, folders)) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutLocations(item, folders)])) : value;
 
 export class Router {
   core: Core; registry: RemoteStore; revoke: (id: string) => Promise<void>;
@@ -279,7 +288,7 @@ export class Router {
     }
     const base = { id: a.id, sessionId: a.sessionId, parentSessionIds, kind: a.kind, title: a.title, detail: a.detail, ...(a.url ? { url: a.url } : {}), ...(a.nativeThreadId ? { agentId: this.agentId(a.sessionId, a.nativeThreadId) } : {}), choices: a.choices, questions: a.questions || [], fields: a.fields || {}, time: a.time, revision: '1', turnId: session.turnId || '' };
     const large = Buffer.byteLength(JSON.stringify(base)) > 64000;
-    return { ...base, ...(large ? { title: a.title.slice(0, 200), detail: 'This proposal is too large for mobile review. Review it on the desktop.', questions: [], fields: {} } : {}), digest: digest(base), canAnswer: canAnswer && !large };
+    return { ...base, ...(large ? { title: a.title.slice(0, 200), detail: 'This proposal is too large for mobile review. Review it on the desktop.', questions: [], fields: {} } : {}), digest: digest(base), canAnswer: canAnswer && !large && reviewComplete(a) };
   }
   cursor(device: Device) {
     const payload = Buffer.from(JSON.stringify({ device: device.id, scope: device.scopeVersion, epoch: this.registry.epoch, seq: this.registry.highWater(device.id) })).toString('base64url');
@@ -306,8 +315,8 @@ export class Router {
     if (p.projectId) return this.project(device, p.projectId).path;
     if (p.path) {
       if (this.owner(device)) return p.path;
-      const real = realpathSync(p.path);
-      if (device.projects.some(pr => pr.path === real)) return real;
+      let real = ''; try { real = realpathSync(p.path); } catch { /* A missing folder and a forbidden one get the same answer. */ }
+      if (real && device.projects.some(pr => pr.path === real)) return real;
       throw remoteError('SCOPE_DENIED', 'This folder is outside the projects granted to this phone.');
     }
     throw remoteError('INVALID_ARGUMENT', 'Choose a session or project folder to inspect.');
@@ -316,12 +325,45 @@ export class Router {
   private authorizeLink(device: Device, linkId: string, expectedSource?: string) {
     const grant = this.core.minecraft.links.get(linkId);
     if (!grant) throw remoteError('INVALID_ARGUMENT', 'Linked Minecraft target no longer exists.');
-    if (expectedSource && grant.sourceCwd !== realpathSync(expectedSource))
+    let source = expectedSource; try { if (source) source = realpathSync(source); } catch { /* Then it is compared as given. */ }
+    if (source && grant.sourceCwd !== source)
       throw remoteError('SCOPE_DENIED', 'That link belongs to a different project.');
     if (!this.owner(device) && !device.projects.some(pr => pr.path === grant.sourceCwd))
       throw remoteError('SCOPE_DENIED', 'That linked pack is outside this phone’s granted projects.');
     return grant;
   }
+
+  /**
+   * What this phone may read for one Minecraft request. A phone's right to a project is separate from where a model
+   * may process it, so a link's sharing policy neither widens nor narrows this decision.
+   */
+  private async minecraftTarget(device: Device, root: string | undefined, request: TargetRequest) {
+    this.current(device);
+    if (request.linkId) this.authorizeLink(device, request.linkId, root);
+    if (request.path && !this.owner(device)) {
+      const real = await realpath(request.path).catch(() => ''), project = root ? await realpath(root).catch(() => root) : '';
+      const linked = !!real && device.projects.some(row => row.path === project) && this.core.minecraft.links.reaches(project, real);
+      if (!real || !linked && !device.projects.some(row => isInside(row.path, real))) throw remoteError('SCOPE_DENIED', 'That folder is outside the projects granted to this phone.');
+    }
+    return await localTarget(this.core, request, root);
+  }
+  /** A link as this phone needs it. A limited phone learns the target's name, not where it is on this computer. */
+  private linkView(device: Device, link: LinkGrant) {
+    return this.owner(device) ? link : { ...link, targetPath: basename(link.targetPath), dev: '0', ino: '0' };
+  }
+  /** Runs one inspection that ends when this phone's access does. */
+  private async minecraftJob<T>(device: Device, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController(), id = randomUUID();
+    this.actions.set(id, { deviceId: device.id, controller, check: () => { this.current(device); controller.signal.throwIfAborted(); } });
+    try { const result = await work(controller.signal); this.current(device); return result; } finally { this.actions.delete(id); }
+  }
+  /** A report that always fits one frame: what is left out is named and read page by page. */
+  private minecraftView(device: Device, operation: string, result: Record<string, any>) {
+    const { reportId, checkedAt, ...payload } = result, view = { operation, ...(checkedAt === undefined ? {} : { checkedAt }), ...projectReport({ id: String(reportId || ''), payload, summary: '' }, 384 * 1024) };
+    return this.owner(device) ? view : withoutLocations(view, this.reportFolders(reportId));
+  }
+  /** The folders a report read, longest first, so each is named and never located. */
+  private reportFolders(reportId: unknown) { return (this.core.minecraft.reports.get(reportId)?.targets || []).map(target => target.path).filter(path => path !== '/').sort((a, b) => b.length - a.length); }
 
   snapshot(device: Device, selected?: string) {
     this.require(device, 'chat.read');
@@ -487,79 +529,58 @@ export class Router {
       // ── Minecraft Workspace read-only inspection (minecraft.v1) ──────────────────────────────
       case 'mc.status': {
         const status = await this.core.minecraft.status();
-        return this.owner(device) ? status : { enabled: status.enabled, workerRunning: status.workerRunning, linkCount: status.linkCount, cachedJars: status.cachedJars, indexBytes: status.indexBytes };
+        if (this.owner(device)) return status;
+        // Totals over every project would say how much this phone cannot see.
+        const links = (await this.core.minecraft.links.list(undefined, false)).filter(link => device.projects.some(row => row.path === link.sourceCwd));
+        return { enabled: status.enabled, autoDetect: status.autoDetect, workerRunning: status.workerRunning, linkCount: links.length, cachedJars: 0, indexBytes: 0 };
       }
       case 'mc.detect': {
-        const targetPath = this.resolveMinecraftRoot(device, p);
-        const controller = new AbortController(), executionId = randomUUID();
-        this.actions.set(executionId, { deviceId: device.id, controller, check: () => { this.current(device); controller.signal.throwIfAborted(); } });
-        try {
-          const identity = await this.core.minecraft.detect(targetPath, controller.signal);
-          this.current(device);
-          return identity;
-        } finally { this.actions.delete(executionId); }
+        const path = this.resolveMinecraftRoot(device, p);
+        return await this.minecraftJob(device, async signal => this.minecraftView(device, 'mc_inspect_target', await this.core.minecraft.inspect('mc_inspect_target', { path }, { cwd: path, signal, resolve: request => this.minecraftTarget(device, path, request) })));
+      }
+      case 'mc.links.defaults': this.require(device, 'chat.read'); if (p.sessionId) this.session(device, p.sessionId); return this.core.minecraft.linkDefaults(p.sessionId);
+      case 'mc.catalog': this.require(device, 'chat.read'); this.core.minecraft.requireEnabled(); return this.core.minecraft.catalog();
+      case 'mc.run': {
+        const root = this.resolveMinecraftRoot(device, { sessionId: p.sessionId, projectId: p.projectId });
+        return await this.minecraftJob(device, async signal => this.minecraftView(device, p.name, await this.core.minecraft.inspect(p.name, p.args || {}, { cwd: root, signal, requestId: `${device.id}:${p.requestId}`, resolve: request => this.minecraftTarget(device, root, request) })));
+      }
+      case 'mc.page': {
+        const root = this.resolveMinecraftRoot(device, { sessionId: p.sessionId, projectId: p.projectId });
+        const page = await this.core.minecraft.page(p.reportId, p.field, p.offset || 0, 256 * 1024, request => this.minecraftTarget(device, root, request)); this.current(device);
+        return this.owner(device) ? page : withoutLocations(page, this.reportFolders(p.reportId));
+      }
+      case 'mc.pin': {
+        const root = this.resolveMinecraftRoot(device, { sessionId: p.sessionId, projectId: p.projectId });
+        return await this.core.minecraft.pin(p.reportId, p.fingerprint, p.pinned, request => this.minecraftTarget(device, root, request));
+      }
+      case 'mc.cancel': this.require(device, 'chat.read'); return { cancelled: this.core.minecraft.cancel(`${device.id}:${p.requestId}`) };
+      case 'mc.evidence.attach': {
+        const session = this.session(device, p.sessionId), report = this.core.minecraft.reports.get(p.reportId);
+        if (!report) throw remoteError('INVALID_ARGUMENT', 'That report is no longer kept. Run the check again.');
+        await this.core.minecraft.permitted(report, request => this.minecraftTarget(device, session.cwd, request)); this.current(device);
+        return await this.core.minecraft.evidence.attach(session.id, report, p.findings);
       }
       case 'mc.links.list': {
         this.require(device, 'chat.read');
         if (p.sessionId || p.projectId || p.sourceCwd) {
           const root = this.resolveMinecraftRoot(device, { sessionId: p.sessionId, projectId: p.projectId, path: p.sourceCwd });
-          return await this.core.minecraft.listLinks(root);
+          return (await this.core.minecraft.listLinks(root)).map(link => this.linkView(device, link));
         }
         const all = await this.core.minecraft.listLinks();
         if (this.owner(device)) return all;
         const allowedPaths = new Set(device.projects.map(pr => pr.path));
-        return all.filter(link => allowedPaths.has(link.sourceCwd));
+        return all.filter(link => allowedPaths.has(link.sourceCwd)).map(link => this.linkView(device, link));
       }
       case 'mc.parity': {
-        const modRoot = this.resolveMinecraftRoot(device, { sessionId: p.sessionId, projectId: p.projectId, path: p.modRoot });
-        if (p.linkId) this.authorizeLink(device, p.linkId, modRoot);
-        if (p.packRoot && !this.owner(device)) {
-          const realPack = realpathSync(p.packRoot);
-          const linked = this.core.minecraft.links.findForPair(modRoot, realPack);
-          if (!linked && !device.projects.some(pr => pr.path === realPack))
-            throw remoteError('SCOPE_DENIED', 'Specify a linked pack or granted project to check build parity.');
-        }
-        const controller = new AbortController(), executionId = randomUUID();
-        this.actions.set(executionId, { deviceId: device.id, controller, check: () => { this.current(device); controller.signal.throwIfAborted(); } });
-        try {
-          const report = await this.core.minecraft.checkParity({
-            modRoot,
-            linkId: p.linkId,
-            packRoot: p.packRoot,
-            modId: p.modId,
-            testedSha256: p.testedSha256,
-            signal: controller.signal,
-          });
-          this.current(device);
-          return report;
-        } finally { this.actions.delete(executionId); }
+        const root = this.resolveMinecraftRoot(device, { sessionId: p.sessionId, projectId: p.projectId, path: p.modRoot });
+        return await this.minecraftJob(device, async signal => this.minecraftView(device, 'mc_check_parity', await this.core.minecraft.checkParity({ modRoot: root, linkId: p.linkId, packRoot: p.packRoot, modId: p.modId, testedSha256: p.testedSha256, signal, resolve: request => this.minecraftTarget(device, root, request) })));
       }
       case 'mc.resolveResource': {
         this.require(device, 'chat.read');
-        let modRoot: string | undefined;
-        let targetRoot: string | undefined;
-        if (p.sessionId || p.projectId) {
-          const resolved = this.resolveMinecraftRoot(device, { sessionId: p.sessionId, projectId: p.projectId });
-          if (p.linkId) modRoot = resolved;
-          else targetRoot = resolved;
-        }
-        if (p.modRoot) modRoot = this.resolveMinecraftRoot(device, { path: p.modRoot });
-        if (p.linkId) this.authorizeLink(device, p.linkId, modRoot);
-        if (p.targetRoot) targetRoot = this.resolveMinecraftRoot(device, { path: p.targetRoot });
-        const controller = new AbortController(), executionId = randomUUID();
-        this.actions.set(executionId, { deviceId: device.id, controller, check: () => { this.current(device); controller.signal.throwIfAborted(); } });
-        try {
-          const result = await this.core.minecraft.resolveResource({
-            targetRoot,
-            linkId: p.linkId,
-            resourceId: p.resourceId,
-            domain: p.domain,
-            modRoot,
-            signal: controller.signal,
-          });
-          this.current(device);
-          return result;
-        } finally { this.actions.delete(executionId); }
+        const scoped = p.sessionId || p.projectId ? this.resolveMinecraftRoot(device, { sessionId: p.sessionId, projectId: p.projectId }) : undefined;
+        const modRoot = p.modRoot ? this.resolveMinecraftRoot(device, { path: p.modRoot }) : p.linkId ? scoped : undefined;
+        const targetRoot = p.targetRoot ? this.resolveMinecraftRoot(device, { path: p.targetRoot }) : p.linkId ? undefined : scoped;
+        return await this.minecraftJob(device, async signal => this.minecraftView(device, 'mc_resolve_resource', await this.core.minecraft.resolveResource({ targetRoot, linkId: p.linkId, resourceId: p.resourceId, domain: p.domain, modRoot, signal, resolve: request => this.minecraftTarget(device, scoped || modRoot, request) }) as any));
       }
       case 'sessions.focusTerminal': {
         const s = this.session(device, p.sessionId), project = this.projectFor(device, s.cwd);
@@ -577,7 +598,7 @@ export class Router {
         const current = snapshot?.current; if (!current) return unavailable;
         const unknown = (Array.isArray(snapshot.unknown) ? snapshot.unknown : []).filter((item: unknown) => typeof item === 'string' && /^[a-z_]{1,40}$/.test(item)).slice(0, 8);
         if (current.freshness !== 'fresh' || typeof current.cwd !== 'string') return { state: 'unknown', freshness: String(current.freshness || 'unknown'), unknown };
-        const rel = relative(project.path, current.cwd), inside = rel === '' || !rel.startsWith('..') && !isAbsolute(rel);
+        const rel = relative(project.path, current.cwd), inside = isInside(project.path, current.cwd);
         return inside ? { state: 'in-project', freshness: 'fresh', relativePath: (rel || '.').slice(0, 300), verifiedCheckout: !!current.checkout, unknown } : { state: 'elsewhere', freshness: 'fresh', unknown: [] };
       }
       case 'memory.health': {
@@ -723,11 +744,11 @@ export class Router {
         const def = validateAction(p.action, p.args), { project, settings } = this.category(device, p.projectId, def.category);
         if ([...this.actions.values()].filter(a => a.deviceId === device.id).length >= 1) throw remoteError('SESSION_BUSY', 'Wait for this device’s active desktop action.');
         const controller = new AbortController(), executionId = randomUUID();
-        const check = () => { controller.signal.throwIfAborted(); const current = this.category(device, p.projectId, def.category).settings; if (p.action === 'script.run' && digest(current.scripts.find(s => s.id === p.args.id)) !== p.definitionDigest) throw remoteError('REVISION_CONFLICT', 'The saved script changed.'); if (p.action === 'files.open') { const path = realpathSync(p.args.path), rel = relative(project.path, path); if (isAbsolute(rel) || rel === '..' || rel.startsWith('../')) throw remoteError('SCOPE_DENIED', 'File is outside the approved project.'); p.args.path = path; } };
+        const check = () => { controller.signal.throwIfAborted(); const current = this.category(device, p.projectId, def.category).settings; if (p.action === 'script.run' && digest(current.scripts.find(s => s.id === p.args.id)) !== p.definitionDigest) throw remoteError('REVISION_CONFLICT', 'The saved script changed.'); if (p.action === 'files.open') { const path = realpathSync(p.args.path), rel = relative(project.path, path); if (!isInside(project.path, path)) throw remoteError('SCOPE_DENIED', 'File is outside the approved project.'); p.args.path = path; } };
         this.actions.set(executionId, { deviceId: device.id, controller, check });
         try {
           if (def.category === 'capture') throw remoteError('SCOPE_DENIED', 'Start captures with captures.start; the desktop action needs someone at the desktop.');
-          if (p.action === 'files.open') { const path = await realpath(p.args.path), rel = relative(project.path, path); if (isAbsolute(rel) || rel === '..' || rel.startsWith('../')) throw remoteError('SCOPE_DENIED', 'File is outside this approved project.'); p.args = { path }; }
+          if (p.action === 'files.open') { const path = await realpath(p.args.path), rel = relative(project.path, path); if (!isInside(project.path, path)) throw remoteError('SCOPE_DENIED', 'File is outside this approved project.'); p.args = { path }; }
           if (p.action === 'script.run') { const script = settings.scripts.find(s => s.id === p.args.id); if (!script || digest(script) !== p.definitionDigest) throw remoteError('REVISION_CONFLICT', 'Saved script changed or is not granted.'); }
           if (p.action === 'media.control' && !p.args.player) throw remoteError('INVALID_ARGUMENT', 'Choose the exact media player shown during review.');
           if (p.action.startsWith('windows.') && p.args.address && !(await windows()).some((w: any) => w.address === p.args.address)) throw remoteError('DESKTOP_UNAVAILABLE', 'That window no longer exists.');
@@ -761,7 +782,7 @@ export class Router {
 
 export function safeError(error: any) {
   const code = typeof error?.code === 'string' && /^[A-Z_]+$/.test(error.code) ? error.code : 'INVALID_ARGUMENT';
-  const messages: Record<string, string> = { INVALID_ARGUMENT: 'The request could not be completed. Review the input and desktop diagnostics.', PROVIDER_POLICY_UNSAFE: 'Provider restrictions could not be verified. Continue on the desktop.', REVISION_CONFLICT: 'The resource changed. Reload and review before trying again.', SCOPE_DENIED: 'This device does not have access to that operation.', SESSION_BUSY: 'This session is busy. Stop it or wait.', APPROVAL_GONE: 'This request has already ended.', AUTH_REVOKED: 'Device access expired or was revoked.', OUTCOME_UNKNOWN: 'The outcome is unknown; it will not be replayed.', CATEGORY_DISABLED: 'This desktop category is disabled.', POLICY_PAUSED: 'Desktop actions are paused.', IDEMPOTENCY_CONFLICT: 'This command ID belongs to different input.',
+  const messages: Record<string, string> = { INVALID_ARGUMENT: 'The request could not be completed. Review the input and desktop diagnostics.', PROVIDER_POLICY_UNSAFE: 'Provider restrictions could not be verified. Continue on the desktop.', REVISION_CONFLICT: 'The resource changed. Reload and review before trying again.', SCOPE_DENIED: 'This device does not have access to that operation.', SESSION_BUSY: 'This session is busy. Stop it or wait.', APPROVAL_GONE: 'This request has already ended.', AUTH_REVOKED: 'Device access expired or was revoked.', OUTCOME_UNKNOWN: 'The outcome is unknown; it will not be replayed.', MINECRAFT_DISABLED: 'Minecraft tools are turned off on the desktop.', CATEGORY_DISABLED: 'This desktop category is disabled.', POLICY_PAUSED: 'Desktop actions are paused.', IDEMPOTENCY_CONFLICT: 'This command ID belongs to different input.',
     ATTACHMENT_INVALID: 'The desktop no longer has this image. Upload it again before sending.', LIMIT_EXCEEDED: 'A desktop limit was reached. Wait for active work to finish or remove older items.', SCOPE_CHANGED: 'This phone’s access changed. Reconnect to refresh it.', REMOTE_DISABLED: 'Remote access is turned off on the desktop.', PAIRING_PENDING: 'The desktop is finishing a pairing replacement. Try again shortly.', UNAUTHENTICATED: 'The desktop could not verify this request. Review it and try again.', AUTH_EXPIRED: 'This phone’s sign-in expired. Reconnecting.', DESKTOP_UNAVAILABLE: 'That desktop item is no longer available. Refresh and try again.', DEPENDENCY_UNAVAILABLE: 'A desktop service this needs is unavailable.', PROVIDER_UNAVAILABLE: 'The provider is unavailable on the desktop.' };
   const authored = error?.remote === true && typeof error.message === 'string' ? error.message.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 400) : '';
   return { code, message: authored || messages[code] || 'The desktop could not complete this operation.', retryable: false };

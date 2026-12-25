@@ -3,23 +3,25 @@ import { join, dirname, relative, resolve, matchesGlob } from 'node:path';
 import { canonical, matchRoot, ancestor } from './paths.ts';
 import { linuxNative, type LinuxNative, type FileEvent } from './native.ts';
 import { TelemetryState } from './state.ts';
+import { unwatched } from '../folder-watch.ts';
+import { ignored, ignoreLimits, parseIgnore, type FolderRules } from '../ignore-rules.ts';
 const WATCH_BUDGET=32768;
-const excluded=new Set(['.git','node_modules','.venv','venv','vendor','target','build','dist','.cache','__pycache__','.next','.gradle','.idea','.local-deps','coverage','run','runs','run-client','run-server','run-data','out','.worktrees','.port-work','.extract','.decompiled']);
 export class Files {
   state:TelemetryState;native:LinuxNative;handle?:unknown;watches=new Map<number,string>(); directories=new Map<string,number>();heads=new Map<string,string>();
   pending=new Map<string,{root:string;path:string;at:number;ts:string;type:string;generation:number}>();queue:FileEvent[]=[];running=false;generation=0;stopped=false;
-  status='stopped';lastError='';drops=0;timer?:NodeJS.Timeout;gitIgnores=new Map<string,string[]>();
+  status='stopped';lastError='';drops=0;timer?:NodeJS.Timeout;rules=new Map<string,FolderRules>();
   constructor(state:TelemetryState,native=linuxNative()){this.state=state;this.native=native;}
-  ignore(root:string,path:string){const r=relative(root,path);return r.split('/').some(p=>excluded.has(p))||/(?:~|\.sw[opx]|\.tmp|\.temp|\.bak)$/.test(r)||/(^|\/)\.#/.test(r)||[...this.state.config.ignores,...this.gitIgnores.get(root)||[]].some(p=>matchesGlob(r,p)||matchesGlob(r+'/',p)||matchesGlob(r,p+'/**')||(!p.includes('/')&&r.split('/').some(c=>matchesGlob(c,p))));}
+  ignore(root:string,path:string){const r=relative(root,path),parts=r.split('/');if(parts.some(p=>unwatched.has(p))||/(?:~|\.sw[opx]|\.tmp|\.temp|\.bak)$/.test(r)||/(^|\/)\.#/.test(r)||this.state.config.ignores.some(p=>matchesGlob(r,p)||matchesGlob(r+'/',p)||matchesGlob(r,p+'/**')||(!p.includes('/')&&parts.some(c=>matchesGlob(c,p)))))return true;
+    // Each folder's own rules, counted from that folder. A path may name a folder, so a rule for folders holds for it as well.
+    for(let depth=0,folder=root;r&&depth<parts.length;folder=join(folder,parts[depth++])){const rules=this.rules.get(folder);if(rules==='all'||rules&&ignored(rules,parts.slice(depth).join('/'),true))return true;}return false;}
+  /** Reads the rules of one folder. Both brand-specific files are cumulative: a legacy .cereignore can only keep excluding data, and no line brings anything back. A file that cannot be applied leaves everything below it out. */
+  async learn(folder:string,top:boolean){let found:FolderRules=[];
+    for(const name of top?['.gitignore','.palignore','.cereignore']:['.palignore'])try{const file=join(folder,name),stat=await lstat(file);const rules=stat.isFile()&&stat.size<=ignoreLimits.bytes?parseIgnore(await readFile(file,'utf8')):undefined;if(rules&&found!=='all')found.push(...rules);else if(!rules&&name!=='.gitignore')found='all';}catch(e:any){if(e?.code!=='ENOENT'&&e?.code!=='ENOTDIR'&&name!=='.gitignore')found='all';}
+    if(found.length)this.rules.set(folder,found);else this.rules.delete(folder);}
   degraded(code:string){this.status='degraded';this.lastError=code;}
   async start(){
     this.status='watching';this.handle=this.native.start(events=>{for(const event of events){if(this.queue.length>=256){this.queue.shift();this.drops++;this.degraded('FILE_QUEUE_OVERFLOW');}this.queue.push({...event,at:this.state.now(),ts:new Date().toISOString(),generation:this.generation});}void this.drain();});
     for(const root of this.state.config.roots){
-      const patterns:string[]=[];
-      // Both brand-specific files are cumulative. A legacy .cereignore can only keep excluding data;
-      // it cannot be weakened by a conflicting .palignore because negations are deliberately ignored.
-      for(const name of ['.gitignore','.palignore','.cereignore'])try{const file=join(root,name),stat=await lstat(file);if(stat.isFile()&&!stat.isSymbolicLink()&&stat.size<=32768)patterns.push(...(await readFile(file,'utf8')).split(/\r?\n/).filter(s=>s&&!s.startsWith('#')&&!s.startsWith('!')).map(s=>s.replace(/^\//,'').replace(/\/$/,'')));}catch{}
-      this.gitIgnores.set(root,patterns.slice(0,256));
       await this.walk(root,root);await this.git(root);
     }
     this.timer=setInterval(()=>void this.flush(),50);this.timer.unref();
@@ -29,7 +31,7 @@ export class Files {
   async walk(root:string,path:string){
     if(this.stopped||this.ignore(root,path))return;
     try{const st=await lstat(path);if(st.isSymbolicLink()||!st.isDirectory())return;const resolved=await realpath(path);if(resolved!==path||!ancestor(root,resolved))return;
-      if(this.stopped)return;this.watch(path);if(this.watches.size>=WATCH_BUDGET)return;
+      if(this.stopped)return;await this.learn(path,path===root);if(this.stopped)return;this.watch(path);if(this.watches.size>=WATCH_BUDGET)return;
       const entries=await opendir(path);for await(const entry of entries){if(this.stopped)return;if(entry.isDirectory()&&!entry.isSymbolicLink()&&!this.ignore(root,join(path,entry.name)))await this.walk(root,join(path,entry.name));}
     }catch{if(!this.stopped)this.degraded('DIRECTORY_UNAVAILABLE');}
   }
@@ -54,7 +56,7 @@ export class Files {
     if(e.mask&(0x400|0x800)&&this.state.config.roots.includes(directory)){this.degraded('WORKSPACE_UNAVAILABLE');this.state.edits.delete(directory);this.state.branches.delete(directory);}
     if(e.mask&0x8000){this.watches.delete(e.wd);this.directories.delete(directory);return;}
     for(const [root,head]of this.heads)if(directory===head){if(e.name==='HEAD')await this.branch(root);return;}
-    if(!e.name||e.name.includes('/'))return;const path=join(directory,e.name),root=matchRoot(this.state.config.roots,path);if(!root||this.ignore(root,path))return;
+    if(!e.name||e.name.includes('/'))return;if(['.gitignore','.palignore','.cereignore'].includes(e.name))await this.learn(directory,this.state.config.roots.includes(directory));const path=join(directory,e.name),root=matchRoot(this.state.config.roots,path);if(!root||this.ignore(root,path))return;
     const generation=this.generation;
     if(e.mask&0x40000000){
       if(e.mask&(0x100|0x80))await this.walk(root,path);

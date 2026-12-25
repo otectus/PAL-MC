@@ -26,6 +26,7 @@ import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:
 import { homedir, userInfo } from 'node:os';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { terminalEnvironment } from '../execution/host.ts';
 import { remoteError } from '../execution.ts';
 /** Special keys a terminal client sends by name; the broker's terminal encodes them for the program's current modes. */
 export const terminalKeys = ['enter', 'tab', 'backspace', 'escape', 'up', 'down', 'left', 'right', 'insert', 'delete', 'home', 'end', 'pageup', 'pagedown',
@@ -48,7 +49,7 @@ type Terminal = {
   controller: Controller | null; controllerRevision: number; epoch: number;
   rows: number; cols: number; lines: Run[][]; cursor: [number, number, number]; alt: boolean; revision: number;
   scrollback: Run[][]; scrollBytes: number; scrollFirst: number; dropped: number; foreground?: { pgid: number; name: string };
-  worker?: ChildProcess; stopped?: Promise<void>;
+  worker?: ChildProcess; stopped?: Promise<void>; withheld?: string[];
 };
 type Persisted = Pick<Terminal, 'id' | 'title' | 'shell' | 'shellName' | 'cwd' | 'created' | 'updated' | 'state' | 'owner' | 'sessionId' | 'exitCode' | 'exitSignal' | 'note'>;
 type StoreLike = { get<T>(key: string, fallback: T): T; set(key: string, value: unknown): void };
@@ -105,14 +106,14 @@ export class TerminalService extends EventEmitter {
       controller: t.controller ? { kind: t.controller.principal.kind, ...(t.controller.principal.kind === 'device' ? { deviceId: t.controller.principal.deviceId, name: t.controller.principal.name } : {}), revision: t.controller.revision, epoch: t.controller.epoch } : null,
       controllerRevision: String(t.controllerRevision), rows: t.rows, cols: t.cols, revision: t.revision, foreground: t.foreground || null,
       ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(t.exitCode !== undefined ? { exitCode: t.exitCode, exitSignal: t.exitSignal ?? 0 } : {}), ...(t.leftover ? { leftover: t.leftover } : {}),
-      ...(t.stopReport ? { stopReport: t.stopReport } : {}), ...(t.note ? { note: t.note } : {}), scrollback: { first: t.scrollFirst, count: t.scrollback.length, dropped: t.dropped } };
+      ...(t.stopReport ? { stopReport: t.stopReport } : {}), ...(t.note ? { note: t.note } : {}), ...(t.withheld?.length ? { withheldVariables: t.withheld.length } : {}), scrollback: { first: t.scrollFirst, count: t.scrollback.length, dropped: t.dropped } };
   }
   list() { return [...this.terminals.values()].sort((a, b) => b.created - a.created).map(t => this.dto(t)); }
   get(id: string) { const t = this.terminals.get(id); if (!t) throw remoteError('INVALID_ARGUMENT', 'That terminal no longer exists.'); return t; }
   /** The whole screen now, for a new viewer or one that missed a frame. */
   snapshot(id: string) { const t = this.get(id); return { terminal: this.dto(t), screen: { rows: t.rows, cols: t.cols, lines: t.lines, cursor: t.cursor, alt: t.alt, revision: t.revision } }; }
 
-  create(principal: TerminalPrincipal, p: { shell?: string; cwd?: string; sessionId?: string; title?: string; rows?: number; cols?: number }) {
+  create(principal: TerminalPrincipal, p: { shell?: string; cwd?: string; sessionId?: string; title?: string; rows?: number; cols?: number; accountVariables?: boolean }) {
     if (this.closed) throw remoteError('REMOTE_DISABLED', 'PAL is shutting down.');
     const worker = workerPath();
     if (!worker) throw remoteError('DEPENDENCY_MISSING', 'The terminal helper (pal-terminal) is not installed. Rebuild or reinstall PAL.');
@@ -127,8 +128,9 @@ export class TerminalService extends EventEmitter {
     const t: Terminal = { id, title: (p.title || `${shell.label} · ${basename(cwd) || cwd}`).replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 80), shell: shell.path, shellName: shell.id, cwd, created: now, updated: now,
       state: 'starting', owner: principal, ...(p.sessionId ? { sessionId: p.sessionId } : {}), controller: null, controllerRevision: 0, epoch: 0,
       rows, cols, lines: [], cursor: [0, 0, 1], alt: false, revision: 0, scrollback: [], scrollBytes: 0, scrollFirst: 0, dropped: 0 };
-    const env: Record<string, string> = { ...process.env as Record<string, string>, TERM: 'xterm-256color', COLORTERM: 'truecolor', PAL_TERMINAL: '1', LANG: process.env.LANG || 'C.UTF-8' };
-    delete env.PAL_MCP_TOKEN; delete env.PAL_STATE_TOKEN; delete env.CERE_MCP_TOKEN; delete env.CERE_STATE_TOKEN;
+    // Account keys from the desktop's environment are passed on only when the person starting the terminal asks for it.
+    const inherited = terminalEnvironment(p.accountVariables === true); t.withheld = inherited.withheld;
+    const env: Record<string, string> = { ...inherited.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', PAL_TERMINAL: '1', LANG: process.env.LANG || 'C.UTF-8' };
     const child = spawn(worker, ['--shell', shell.path, '--cwd', cwd, '--rows', String(rows), '--cols', String(cols)], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
     t.worker = child;
     this.terminals.set(id, t);
@@ -159,11 +161,18 @@ export class TerminalService extends EventEmitter {
         // The worker ended without reporting the shell's exit: the processes' outcome is not known.
         t.state = 'unknown'; t.note = 'The terminal helper stopped unexpectedly. Its programs may still have been running; inspect the last screen.';
         if (t.controller) { t.controller = null; t.epoch++; t.controllerRevision++; }
-      } else if (t.state === 'stopping') { t.state = t.stopReport?.remaining ? 'unknown' : 'exited'; }
+      } else if (t.state === 'stopping') this.settle(t, !!t.stopReport);
       t.updated = Date.now(); this.persist(); this.changed(t);
     });
   }
 
+  /** An end is confirmed by the helper's own report; without one, what was still running is not known. */
+  private settle(t: Terminal, reported: boolean) {
+    const remaining = t.stopReport?.remaining || 0;
+    t.state = remaining || !reported ? 'unknown' : 'exited';
+    if (remaining) t.note = `${remaining} process${remaining === 1 ? '' : 'es'} did not stop. Check them on the desktop.`;
+    else if (!reported) t.note = 'The terminal helper ended without confirming that its programs stopped. Check them on the desktop.';
+  }
   private onFrame(t: Terminal, f: any) {
     switch (f.t) {
       case 'ready': t.state = 'running'; t.pid = f.pid; t.updated = Date.now(); this.persist(); this.changed(t); break;
@@ -191,8 +200,7 @@ export class TerminalService extends EventEmitter {
       case 'stopped': t.stopReport = { signalled: f.signalled, killed: f.killed, remaining: f.remaining }; break;
       case 'exit':
         t.exitCode = f.code; t.exitSignal = f.signal; t.leftover = f.leftover || 0;
-        t.state = t.stopReport?.remaining ? 'unknown' : 'exited';
-        if (t.stopReport?.remaining) t.note = `${t.stopReport.remaining} process${t.stopReport.remaining === 1 ? '' : 'es'} did not stop. Check them on the desktop.`;
+        this.settle(t, t.state !== 'stopping' || !!t.stopReport);
         t.controller = null; t.controllerRevision++; t.updated = Date.now(); this.persist(); this.changed(t);
         break;
       case 'error': this.emit('notice', t.id, { code: String(f.code || 'error'), message: String(f.message || '').slice(0, 200) }); break;

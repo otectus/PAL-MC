@@ -6,14 +6,15 @@
  * component. Ordinary project configuration such as .gitignore or .editorconfig is readable here when a
  * root allows hidden files or the file is named exactly; credential files and PAL's own state never are.
  */
-import { readFileSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, relative, isAbsolute, sep } from 'node:path';
-import { paths } from '../paths.ts';
+import { join, relative, sep } from 'node:path';
+import { ignoreFrom } from '../ignore-rules.ts';
+import { isInside, paths } from '../paths.ts';
 import { isApiProvider } from '../provider-catalog.ts';
 import type { Session, Settings } from '../types.ts';
 import { modelRoute, ollamaHost } from '../ollama.ts';
 import { workspaceLimits, type ProcessingRoute } from '../tools/contracts.ts';
+import { credentialName, credentialPatterns } from './credential-names.ts';
 import { WorkspaceError } from './fsclient.ts';
 
 /** Version control internals, dependency caches, build outputs and Minecraft modding runtime/scratch folders: skipped by search, find and folder manifests. */
@@ -21,39 +22,17 @@ export const excludedDirectories = ['.git', '.hg', '.svn', '.jj', 'node_modules'
   '.gradle', '.next', '.nuxt', '.turbo', '.parcel-cache', '.cache', 'dist', 'build', 'target', 'out', 'coverage', '.terraform', 'bower_components', '.direnv',
   'run', 'runs', 'run-client', 'run-server', 'run-data', '.worktrees', '.port-work', '.extract', '.decompiled'];
 
-/** Reads optional root-level .palignore entries (bounded, non-symlink, up to 200 patterns). */
-export function loadPalIgnore(rootPath: string): { dirs: string[]; paths: string[]; globs: string[] } {
-  const dirs: string[] = [], paths: string[] = [], globs: string[] = [];
-  const file = join(rootPath, '.palignore');
-  try {
-    const info = lstatSync(file);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024) return { dirs, paths, globs };
-    const lines = readFileSync(file, 'utf8').split(/\r?\n/);
-    let count = 0;
-    for (const raw of lines) {
-      if (count >= 200) break;
-      const line = raw.trim();
-      if (!line || line.startsWith('#') || line.startsWith('!')) continue;
-      const clean = line.replace(/^\.\//, '').replace(/\/+$/, '');
-      if (!clean || clean.includes('..') || clean.startsWith('/')) continue;
-      count++;
-      if (!clean.includes('/') && !/[*?[\]]/.test(clean)) dirs.push(clean);
-      else if (!/[*?[\]]/.test(clean)) paths.push(clean);
-      globs.push(clean);
-    }
-  } catch {}
-  return { dirs, paths, globs };
-}
 /**
- * Credential and key files. Never read, searched, attached or sent, even when named exactly; the user
- * can still open them in their own editor. Patterns: exact names, "*suffix" or "prefix*".
+ * What a project's .palignore leaves out of a walk by the native helper. The helper gets the rules of the top folder it
+ * understands, so it does not enter what they name; `hides` decides about every result, by all of them.
  */
-export const credentialPatterns = ['.env', '.env.*', '*.env', '*.pem', '*.key', '*.p12', '*.pfx', '*.keystore', '*.jks', '*.kdbx', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*',
-  '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.pgpass', '.htpasswd', 'credentials', 'credentials.json', 'provider-credentials.json', 'secrets.json', 'secrets.yaml', 'secrets.yml', '*.gpg', 'known_hosts', 'authorized_keys'];
-export function credentialName(name: string) {
-  const lower = name.toLowerCase();
-  return credentialPatterns.some(pattern => pattern.startsWith('*') ? lower.endsWith(pattern.slice(1)) : pattern.endsWith('*') ? lower.startsWith(pattern.slice(0, -1)) : lower === pattern);
+export async function palIgnore(rootPath: string) {
+  const tree = ignoreFrom(rootPath), rules = await tree.rules('');
+  if (rules === 'all') throw new WorkspaceError('ignore-unusable', 'This project’s .palignore could not be applied, so nothing is searched. It may be a link, unreadable, or have too many or too long lines.');
+  const plain = rules.filter(rule => !/[*?[\]{}()!+@\\]/.test(rule.glob));
+  return { hides: (path: string, directory: boolean) => tree.hides(path, directory), dirs: plain.filter(rule => !rule.anchored).map(rule => rule.glob), names: plain.filter(rule => !rule.anchored && !rule.folder).map(rule => rule.glob), paths: plain.filter(rule => rule.anchored && !rule.folder).map(rule => rule.glob) };
 }
+export { credentialName, credentialPatterns };
 const registered = new Set<string>();
 /** Adds a private location for this process, such as a store directory outside the default state path. */
 export function addPrivateLocation(path: string) { registered.add(path); }
@@ -64,21 +43,22 @@ export function privateLocations(): string[] {
     join(home, '.mozilla'), join(home, '.config/google-chrome'), join(home, '.config/chromium'), join(home, '.config/BraveSoftware'), join(home, '.aws'), join(home, '.kube'),
     join(home, '.docker'), join(home, '.config/gh'), join(home, '.codex'), join(home, '.claude'), join(home, '.local/share/pal'), join(home, '.local/share/cere')];
 }
-const inside = (parent: string, child: string) => { const rel = relative(parent, child); return rel === '' || (!!rel && !rel.startsWith('..') && !isAbsolute(rel)); };
+export { isInside };
 /** Why a folder cannot be a root, or '' when it can. */
 export function forbiddenRoot(path: string) {
   if (path === '/') return 'The whole filesystem cannot be a workspace folder. Choose a project folder.';
-  for (const location of privateLocations()) if (inside(location, path)) return 'This folder holds credentials or PAL’s private state and cannot be a workspace folder.';
+  for (const location of privateLocations()) if (isInside(location, path)) return 'This folder holds credentials or PAL’s private state and cannot be a workspace folder.';
   return '';
 }
 /** Private locations inside a root, as root-relative paths for the helper to skip. */
 export function excludedInside(root: string) {
-  return privateLocations().filter(location => location !== root && inside(root, location)).map(location => relative(root, location).split(sep).join('/'));
+  return privateLocations().filter(location => location !== root && isInside(root, location)).map(location => relative(root, location).split(sep).join('/'));
 }
 
 /**
- * A model- or client-supplied path inside a root, normalized: forward slashes, no "." or empty
- * components, never "..", no control characters. "" is the root itself. Absolute paths are accepted
+ * A model- or client-supplied path inside a root, normalized: no "." or empty components, never "..", no
+ * control characters. Every other name is kept exactly: spaces, letter case and a literal backslash are part of
+ * a Linux file name. "" is the root itself. Absolute paths are accepted
  * only when they lie inside the root's own location.
  */
 export function normalizePath(value: unknown, rootPath?: string): string {
@@ -89,10 +69,10 @@ export function normalizePath(value: unknown, rootPath?: string): string {
   if (text.startsWith('/')) {
     if (!rootPath) throw new WorkspaceError('escape', 'Use a path relative to the workspace folder');
     const rel = relative(rootPath, text);
-    if (rel.startsWith('..') || isAbsolute(rel)) throw new WorkspaceError('escape', 'That path is outside this workspace folder');
+    if (!isInside(rootPath, text)) throw new WorkspaceError('escape', 'That path is outside this workspace folder');
     text = rel;
   }
-  const parts = text.split(/[\\/]+/).filter(part => part && part !== '.');
+  const parts = text.split('/').filter(part => part && part !== '.');
   if (parts.some(part => part === '..')) throw new WorkspaceError('escape', 'Paths cannot contain ..');
   return parts.join('/');
 }

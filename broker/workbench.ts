@@ -46,6 +46,7 @@ import { compareResultTables } from './execution/compare-results.ts';
 import { Execution } from './execution/codelab.ts';
 import { Extractor } from './artifacts/extract.ts';
 import { registerAnalysisTools } from './execution/tools.ts';
+import { eligibility as minecraftEligibility } from './minecraft/access.ts';
 import { References, referenceSchema } from './workspace/references.ts';
 import { Helpers, helperRoles, validHelper, type HelperSettings, type HelperRole } from './helpers.ts';
 
@@ -99,6 +100,8 @@ export class Workbench {
   /** Code Lab runs and commands in flight; closing waits for them to record their outcome. */
   private activeRuns = new Set<Promise<unknown>>();
   track<T>(task: Promise<T>): Promise<T> { this.activeRuns.add(task); const done = () => { this.activeRuns.delete(task); }; task.then(done, done); return task; }
+  /** Interrupted moves to PAL's trash, checked against the disk after a restart. */
+  recovered: Promise<void> = Promise.resolve();
   /** False while restart recovery runs inside Core's constructor: no state is published until then. */
   private ready = false;
   /** Counts artifact changes so open browsers know to reload. */
@@ -136,6 +139,8 @@ export class Workbench {
     this.helpers = new Helpers(this);
     this.changes.artifactBytes = (sessionId, artifactId, versionId) => this.artifacts.bytes(sessionId, artifactId, versionId);
     this.changes.exported = (sessionId, artifactId, versionId, destination) => { try { this.artifacts.recordExport(this.artifacts.version(sessionId, artifactId, versionId), destination); } catch { /* the artifact went away after the export */ } };
+    this.registry.limit = (session, spec) => core.workflows?.readOnly(session.id) && (spec.effects.write || spec.effects.execute || spec.effects.network || spec.effects.spend || !spec.effects.read) ? 'This recipe only inspects, so tools that change, run or send anything are not part of it' : '';
+    this.registry.needed = (session, spec) => core.workflows?.minecraftPin(session.id)?.tool === spec.name;
     registerFileTools(this);
     registerImageTools(this);
     registerAnalysisTools(this);
@@ -147,6 +152,7 @@ export class Workbench {
     registerCodeTools(this);
     registerMinecraftTools(this);
     this.changes.recover();
+    this.recovered = Promise.resolve().then(() => this.changes.reconcileTrash()).catch(() => {});
     void this.artifacts.recover();
     // Outstanding operations never resume by themselves; a backend job with an ID is checked by status.
     const reconcile = this.operations.recover(operation => (operation.backend?.kind === 'comfyui' || ['video.generate','music.generate'].includes(operation.kind)) && !!operation.remoteId);
@@ -171,7 +177,7 @@ export class Workbench {
       },
     });
     this.registry.register({
-      name: 'helpers_review', family: 'files', core: false, effects: { read: true },
+      name: 'helpers_review', family: 'files', core: false, effects: { read: true, network: true, spend: true },
       description: `Ask a narrow helper model for observations and suggestions on selected inputs. Roles: ${Object.entries(helperRoles).map(([id, label]) => `${id} (${label})`).join(', ')}. The helper has no tools and changes nothing; code_review takes a pending change set's ID; visual_review takes image artifacts. Results are suggestions to check, not facts.`,
       input: z.strictObject({ role: z.enum(Object.keys(helperRoles) as [HelperRole, ...HelperRole[]]), request: z.string().min(3).max(2000), inputs: z.array(referenceSchema).max(6).default([]), changeSetId: z.string().regex(/^[0-9a-f-]{36}$/).optional() }),
       available: session => (this.helpers.settings().provider || this.vision.settings().provider) ? '' : 'No helper model is set up (Settings › Connections › Images & analysis)',
@@ -201,14 +207,14 @@ export class Workbench {
     const task = z.strictObject({ specialist: z.string().min(1).max(80), request: z.string().min(3).max(2000), inputs: z.array(referenceSchema).max(6).default([]), changeSetId: z.string().regex(/^[0-9a-f-]{36}$/).optional() });
     const names = () => this.core.specialists.list().specialists.map(item => `${item.name} (${item.role})`).join(', ');
     this.registry.register({
-      name: 'specialists_run', family: 'files', core: false, effects: { read: true },
+      name: 'specialists_run', family: 'files', core: false, effects: { read: true, network: true, spend: true },
       description: `Ask one specialist for a focused task on inputs this conversation can already see. It has no tools and changes nothing; a document editor's edits arrive as a change set for the person to review. Specialists: ${names()}. Results are suggestions to check.`,
       input: task,
       available: () => (this.helpers.settings().provider || this.vision.settings().provider || this.core.specialists.list().specialists.some(item => item.provider)) ? '' : 'No helper model is set up (Settings › Connections › Images & analysis)',
       run: async ({ sessionId, signal, turnId }: any, args) => this.core.specialists.run(sessionId, { ...args, ...(turnId ? { turnId } : {}) }, signal),
     });
     this.registry.register({
-      name: 'specialists_panel', family: 'files', core: false, effects: { read: true },
+      name: 'specialists_panel', family: 'files', core: false, effects: { read: true, network: true, spend: true },
       description: `Ask up to ${4} specialists at once (they run ${'two'} at a time by default) and get their views side by side, each attributed; disagreements are kept. Use it only when several perspectives help.`,
       input: z.strictObject({ tasks: z.array(task).min(1).max(4) }),
       available: () => (this.helpers.settings().provider || this.vision.settings().provider || this.core.specialists.list().specialists.some(item => item.provider)) ? '' : 'No helper model is set up (Settings › Connections › Images & analysis)',
@@ -293,7 +299,7 @@ export class Workbench {
     // Workspace history covers this conversation's project only while the owner keeps it (workspace-history.ts).
     if (!session.temporary && ownerControlled(session) && !this.core.withheld(session.id, 'memory') && this.core.memory.active() && this.core.workspaceHistory?.covers(session.cwd)) families.add('workspace');
     if (!session.temporary && ownerControlled(session) && this.core.code?.enabled(session.cwd)) families.add('code');
-    if (!session.temporary && ownerControlled(session) && this.core.minecraft?.isMinecraftSessionSync(session.cwd)) families.add('minecraft');
+    if (!minecraftEligibility(this.core, session)) families.add('minecraft');
     // Enabled skills for this conversation's scope; which of them the model may load is decided per request (skills.ts).
     if (!session.temporary && this.core.skills.list().some(v => v.status === 'enabled' && (v.scope === 'personal' || (!!v.project && (session.cwd === v.project || session.cwd.startsWith(v.project + '/')))))) families.add('skills');
     return families;
@@ -306,6 +312,7 @@ export class Workbench {
   /** Refreshes what advertising needs (confinement, the model's processing route) before each request. */
   async prepare(sessionId: string, signal: AbortSignal) {
     const session = this.core.store.session(sessionId);
+    await this.core.minecraft?.recognize(session.cwd);
     if (!this.families(session).size) return;
     if (!this.probed) await this.probe();
     await this.route(sessionId, signal).catch(() => {});
@@ -416,6 +423,7 @@ export class Workbench {
   grantFor(sessionId: string, set: ChangeSet, ignoreUsage = false): EditGrant | undefined {
     if (set.origin !== 'model') return;
     const operations = this.changes.operations(set.id).map(item => item.operation);
+    if (operations.some(op => op.live)) return;
     if (!operations.every(op => op.kind === 'create_text' || op.kind === 'patch_text' || (op.kind === 'mkdir' && op.implied))) return;
     for (const grant of this.grants.values()) {
       if (grant.sessionId !== sessionId || grant.expires <= Date.now()) continue;
@@ -579,7 +587,11 @@ export class Workbench {
         this.changes.retire(set.id, 'declined'); return true;
       }
       case 'changes.undo': { const set = this.changes.get(p.id); this.session(set.sessionId); return this.changes.undo(set.id); }
-      case 'changes.trash': return this.changes.trashItems(this.session(p.sessionId).id);
+      case 'changes.trash': {
+        const session = this.session(p.sessionId), items = await this.changes.trashItems(session.id);
+        if (!items.some(item => item.state === 'trashing' || item.state === 'restoring')) return items;
+        await this.changes.reconcileTrash(); return this.changes.trashItems(session.id);
+      }
       case 'changes.purge': { const session = this.session(p.sessionId); if (p.confirmed !== true) throw new Error('Confirm permanent deletion'); return this.changes.purge(p.trashId, session.id); }
       default: return this.dispatchMedia(method, p);
     }
@@ -877,7 +889,7 @@ export class Workbench {
         if (!operation.remoteId || operation.backend?.kind !== 'comfyui') throw new Error('Only a ComfyUI job with a known ID can be checked; other providers answer once');
         await this.media.reconcile(operation); return describeForUi(this.operations.get(operation.id));
       }
-      case 'operations.cancel': { const operation = owned(p.id); if (['video.generate', 'music.generate'].includes(operation.kind)) return describeForUi(await this.timedMedia.rpc('cancel', { sessionId: operation.sessionId, id: operation.id })); return describeForUi(['codelab.run', 'command.run', 'command.host', 'specialist.run', 'export', 'extraction'].includes(operation.kind) ? await this.cancelRun(operation.id) : await this.media.cancel(operation.id)); }
+      case 'operations.cancel': { const operation = owned(p.id); if (['video.generate', 'music.generate'].includes(operation.kind)) return describeForUi(await this.timedMedia.rpc('cancel', { sessionId: operation.sessionId, id: operation.id })); return describeForUi(['codelab.run', 'command.run', 'command.host', 'specialist.run', 'export', 'extraction', 'release.publish'].includes(operation.kind) ? await this.cancelRun(operation.id) : await this.media.cancel(operation.id)); }
       case 'operations.retry': {
         // A retry the user asks for is a new operation linked to the uncertain one, never a replay of it.
         const previous = owned(p.id);
@@ -981,6 +993,7 @@ export class Workbench {
     for (const timer of this.expiryTimers.values()) clearTimeout(timer); this.expiryTimers.clear(); this.grants.clear();
     for (const controller of this.runControllers.values()) controller.abort(new Error('PAL is closing'));
     await this.kernels.close();
+    await this.recovered;
     // Stopped runs still record that they were interrupted; give them a bounded moment to do so.
     if (this.activeRuns.size) await Promise.race([Promise.allSettled([...this.activeRuns]), new Promise(resolve => setTimeout(resolve, 5000).unref())]);
     await this.timedMedia.close();await this.media.close();

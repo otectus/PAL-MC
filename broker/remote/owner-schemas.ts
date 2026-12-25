@@ -25,6 +25,7 @@ export const ownerFeatures = [
   'provider.inference.v1',
   'provider.bridge.v1',
   'minecraft.v1',
+  'minecraft.analysis.v1',
 ] as const;
 export type OwnerFeature = (typeof ownerFeatures)[number];
 export type OwnerKind = 'read' | 'mutation' | 'signed' | 'stream';
@@ -50,7 +51,7 @@ const stream = (feature: OwnerFeature, schema: z.ZodType): Entry => ({ schema, k
 const read = (feature: OwnerFeature, schema: z.ZodType): Entry => ({ schema, kind: 'read', feature });
 const mutation = (feature: OwnerFeature, schema: z.ZodType): Entry => ({ schema, kind: 'mutation', feature });
 const signed = (feature: OwnerFeature, schema: z.ZodType, sensitive?: string[]): Entry => ({ schema, kind: 'signed', feature, ...(sensitive ? { sensitive } : {}) });
-const O = 'owner.policy.v1', W = 'workbench.remote.v1', T = 'artifacts.transfer.v1', S = 'settings.owner.v1', X = 'terminal.v1', P = 'provider.inference.v1', B = 'provider.bridge.v1', M = 'minecraft.v1';
+const O = 'owner.policy.v1', W = 'workbench.remote.v1', T = 'artifacts.transfer.v1', S = 'settings.owner.v1', X = 'terminal.v1', P = 'provider.inference.v1', B = 'provider.bridge.v1', M = 'minecraft.v1', MA = 'minecraft.analysis.v1';
 
 /** Settings an owner phone edits, by family: aligned strictly with PAL for MC desktop settings. */
 export const settingsFamilies = {
@@ -114,6 +115,13 @@ export const ownerOperations: Record<string, Entry> = {
   'owner.mc.links.setPolicy': signed(M, z.strictObject({
     id: ref,
     policy: destinationPolicySchema,
+  })),
+  'owner.mc.links.select': mutation(MA, z.strictObject({ id: ref })),
+  'owner.mc.profile.patch': signed(MA, z.strictObject({
+    set: minecraftProfileSchema.omit({ schema: true }).partial().optional(),
+    clear: z.array(z.enum(Object.keys(minecraftProfileSchema.omit({ schema: true }).shape) as [string, ...string[]])).max(20).optional(),
+    expectedRevision: z.string().max(64),
+    recover: z.enum(['previous', 'replace']).optional(),
   })),
   'owner.mc.links.remove': signed(M, z.strictObject({
     id: ref,

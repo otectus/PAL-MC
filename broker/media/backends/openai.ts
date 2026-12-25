@@ -7,6 +7,7 @@
  * change. OpenAI documents masking as prompt guidance, so PAL labels it a guide, not an exact boundary.
  */
 import { consumeSse } from '../../api-providers.ts';
+import { firstBytes } from '../../provider-http.ts';
 import { capability } from '../../tools/contracts.ts';
 import { openaiMask } from '../transforms.ts';
 import { BackendRefusal, type BackendContext, type ImageBackend, type ImageCapabilities, type ImageEvent, type ImageRequest, type ResolvedInputs, type ValidatedImageRequest } from '../contracts.ts';
@@ -62,7 +63,7 @@ const dataUrl = (bytes: Buffer, mime: string) => `data:${mime};base64,${bytes.to
 export async function providerError(response: Response, label: string) {
   let detail = '';
   try {
-    const text = (await response.text()).slice(0, 4096), value = JSON.parse(text), error = value?.error || {};
+    const value = JSON.parse((await firstBytes(response, 65536)).toString('utf8')), error = value?.error || {};
     detail = [error.code, error.type].filter((item: unknown) => typeof item === 'string').join(' · ') + (typeof error.message === 'string' ? ': ' + error.message : '');
   } catch { /* non-JSON bodies are withheld */ }
   detail = detail.replace(/(sk|key|token|bearer)[-_ ]?[A-Za-z0-9._-]{8,}/gi, '[redacted]').replace(/[\x00-\x1f]/g, ' ').slice(0, 300);

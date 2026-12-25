@@ -8,6 +8,7 @@ import { statfs, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isDirectOllama, ollamaHost, ollamaJson } from './ollama.ts';
+import { errorText } from './provider-http.ts';
 import type { Core } from './core.ts';
 
 const modelName = (value: unknown) => {
@@ -17,6 +18,8 @@ const modelName = (value: unknown) => {
 const same = (a: string, b: string) => a === b || a + ':latest' === b || a === b + ':latest';
 /** RC-11: below this, a download is likely to fail or fill the disk. It warns and never blocks. */
 export const lowDisk = 4 * 1024 ** 3;
+export const pullLimits = { idleMinutes: 10, totalHours: 24, record: 64 * 1024 };
+const span = (ms: number) => ms < 120_000 ? `${Math.max(1, Math.round(ms / 1000))} seconds` : ms < 7_200_000 ? `${Math.round(ms / 60_000)} minutes` : `${Math.round(ms / 3_600_000)} hours`;
 export type ModelSpace = { state: 'ok' | 'low' | 'unknown'; free?: number };
 export type PullJob = { model: string; status: string; completed: number; total: number; started: number; error?: string; done?: boolean };
 
@@ -60,43 +63,65 @@ export class LocalModels {
         remote: !!(entry.remote_host || entry.remote_model), loaded: !!live, vram: live?.size_vram || 0, expires: live?.expires_at || '', inUse: usage.blocking, conversations: usage.conversations };
     }).sort((a: any, b: any) => a.name.localeCompare(b.name)) };
   }
-  /** Starts one pull; progress arrives in the state snapshot. Cancel stops the download. */
-  pull(value: unknown) {
-    const model = modelName(value);
+  /**
+   * Starts one pull; progress arrives in the state snapshot. Cancel stops the download. It is given up when nothing at
+   * all arrives for `idleMinutes` (checking a finished file can be silent for a while) or after `totalHours`.
+   */
+  pull(value: unknown, budget: { idleMinutes?: unknown; totalHours?: unknown } = {}) {
+    const model = modelName(value), within = (name: string, given: unknown, usual: number, most: number) => {
+      if (given === undefined || given === null) return usual;
+      if (typeof given !== 'number' || !Number.isFinite(given) || given <= 0 || given > most) throw new Error(`Choose up to ${most} ${name}`); return given;
+    };
+    const idle = within('minutes without progress', budget.idleMinutes, pullLimits.idleMinutes, 24 * 60) * 60_000, total = within('hours for a download', budget.totalHours, pullLimits.totalHours, 7 * 24) * 3_600_000;
     if (this.job && !this.job.done) throw new Error(`Already pulling ${this.job.model}. Wait for it or cancel it first.`);
     const controller = new AbortController();
     this.job = { model, status: 'starting', completed: 0, total: 0, started: Date.now(), controller };
     this.core.changed();
-    void this.run(this.job).catch(() => {});
+    void this.run(this.job, idle, total).catch(() => {});
     return this.snapshot();
   }
-  private async run(job: PullJob & { controller: AbortController }) {
+  private async run(job: PullJob & { controller: AbortController }, idleMs: number, totalMs: number) {
     const listed = this.core.jobs.add('model-pull', 'Downloading ' + job.model, () => this.cancel(), () => job.total ? { done: job.completed, total: job.total } : undefined);
     const finish = (patch: Partial<PullJob>) => { listed(); Object.assign(job, patch, { done: true }); this.core.changed(); };
+    // Giving up is a failure with a reason; only the user's own cancellation reads as cancelled.
+    let gaveUp = '', idle: NodeJS.Timeout | undefined;
+    const stop = (reason: string) => { gaveUp ||= reason; job.controller.abort(new Error(reason)); };
+    const heard = () => { clearTimeout(idle); idle = setTimeout(stop, idleMs, `Ollama sent nothing for ${span(idleMs)}, so the download was stopped. Downloading again continues where it left off.`); };
+    const whole = setTimeout(stop, totalMs, `The download took longer than ${span(totalMs)}, so it was stopped. Downloading again continues where it left off.`);
+    let body: ReadableStream<Uint8Array> | null = null;
     try {
+      heard();
       const response = await fetch(this.host() + '/api/pull', { method: 'POST', redirect: 'error', signal: job.controller.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: job.model, stream: true }) });
-      if (!response.ok || !response.body) throw new Error(`Ollama refused the pull (${response.status})`);
-      let buffer = '', last = 0;
-      const decoder = new TextDecoder();
-      for await (const chunk of response.body) {
-        buffer += decoder.decode(chunk, { stream: true });
+      body = response.body;
+      if (!response.ok || !body) throw new Error(`Ollama refused the pull (${response.status})`);
+      let buffer = '', last = 0, ended = false;
+      const decoder = new TextDecoder(), record = (line: string) => {
+        if (!line.trim()) return;
+        let value: any; try { value = JSON.parse(line); } catch { throw new Error('Ollama sent an answer PAL cannot read, so it is not known whether the download finished'); }
+        if (value?.error) throw new Error(errorText(value.error) || 'Ollama refused this download without a usable reason');
+        job.status = String(value?.status || job.status).slice(0, 120); ended = value?.status === 'success';
+        if (Number.isFinite(value?.total)) job.total = value.total;
+        if (Number.isFinite(value?.completed)) job.completed = value.completed;
+        // Progress is paced: one snapshot per half second is plenty for a progress bar.
+        if (Date.now() - last > 500) { last = Date.now(); this.core.changed(); }
+      };
+      for await (const chunk of body) {
+        heard(); buffer += decoder.decode(chunk, { stream: true });
         let end: number;
-        while ((end = buffer.indexOf('\n')) >= 0) {
-          const line = buffer.slice(0, end).trim(); buffer = buffer.slice(end + 1);
-          if (!line) continue;
-          const value = JSON.parse(line);
-          if (value.error) throw new Error(String(value.error).slice(0, 300));
-          job.status = String(value.status || job.status).slice(0, 120);
-          if (Number.isFinite(value.total)) job.total = value.total;
-          if (Number.isFinite(value.completed)) job.completed = value.completed;
-          // Progress is paced: one snapshot per half second is plenty for a progress bar.
-          if (Date.now() - last > 500) { last = Date.now(); this.core.changed(); }
-        }
+        while ((end = buffer.indexOf('\n')) >= 0) { record(buffer.slice(0, end)); buffer = buffer.slice(end + 1); }
+        if (buffer.length > pullLimits.record) throw new Error('Ollama sent a progress record that is too long');
       }
+      // The last record may come without a line end, and it is often the error.
+      record(buffer + decoder.decode());
+      if (!ended) throw new Error('The connection to Ollama ended before the download did. Downloading again continues where it left off.');
       finish({ status: 'success' });
       void this.core.refreshProviderModels('ollama').catch(() => {});
     } catch (error: any) {
-      finish(job.controller.signal.aborted ? { status: 'cancelled' } : { status: 'failed', error: String(error?.message || error).slice(0, 300) });
+      finish(job.controller.signal.aborted && !gaveUp ? { status: 'cancelled' } : { status: 'failed', error: gaveUp || String(error?.message || error).slice(0, 300) });
+    } finally {
+      clearTimeout(idle); clearTimeout(whole);
+      // An answer that is not read to its end holds its connection until it is let go.
+      await body?.cancel().catch(() => {});
     }
   }
   cancel() { if (this.job && !this.job.done) this.job.controller.abort(new Error('Pull cancelled')); return true; }

@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
+import { isInside } from '../../paths.ts';
 import type { LiveCollector, LiveObservation } from './contracts.ts';
 import { LiveObservationFactory } from './live.ts';
 
@@ -103,7 +104,7 @@ export class KittyCollector implements LiveCollector {
     if (!cwd || !isAbsolute(cwd) || !this.roots.length) return undefined;
     try {
       const canonical = await realpath(resolve(cwd));
-      return this.roots.some(root => { const child = relative(root, canonical); return child === '' || (!child.startsWith('..') && !isAbsolute(child)); }) ? canonical : undefined;
+      return this.roots.some(root => isInside(root, canonical)) ? canonical : undefined;
     } catch { return undefined; }
   }
 

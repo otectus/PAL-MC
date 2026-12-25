@@ -26,6 +26,7 @@ import { SessionCollector, SuspendWatch, type SessionProbe } from "./adapters/se
 import {
   FilesystemMetadataCollector,
   RepositoryCollector,
+  type CollectorCoverage,
 } from "./adapters/workspace.ts";
 import type {
   LiveCollector,
@@ -92,6 +93,8 @@ export class MemoryService {
   controller = new AbortController();
   notify: (event: Row) => void;
   lastError = "";
+  /** What the file collector can watch, once it has said so. */
+  coverage?: CollectorCoverage;
   /** Why the last extraction attempt failed; empty once one succeeds. */
   extractionError = "";
   /** Why the last memory review round failed; empty once one completes. */
@@ -207,11 +210,13 @@ export class MemoryService {
   }
   async startCollectors() {
     const generation = ++this.collectorGeneration;
-    await this.collectorRpc?.close();
-    this.collectorRpc = undefined;
-    for (const c of this.collectors) await c.stop();
-    this.collectors = [];
-    this.sessionLocked = false;
+    const before = this.collectors, rpc = this.collectorRpc;
+    this.collectors = []; this.collectorRpc = undefined;
+    await rpc?.close();
+    for (const c of before) await c.stop();
+    if (generation !== this.collectorGeneration) return;
+    this.sessionLocked = false; this.lastError = "";
+    this.covered(undefined);
     const { policy } = await this.canonical.call("policy_get");
     const approved = await Promise.all(
         (policy.approved_roots as string[]).map(async (root) => ({ root, real: await realpath(root).catch(() => "") })),
@@ -268,11 +273,14 @@ export class MemoryService {
         },
         () => this.canonical.call("policy_get"),
       );
+      const rpc = this.collectorRpc;
       try {
-        await this.collectorRpc.start();
+        await rpc.start();
       } catch {
         this.lastError = "COLLECTOR_UNAVAILABLE";
       }
+      // A newer choice took over while the socket opened; this one leaves nothing behind.
+      if (generation !== this.collectorGeneration) { await rpc.close(); return; }
     }
     if (policy.hyprland_enabled)
       this.collectors.push(
@@ -295,16 +303,28 @@ export class MemoryService {
       this.collectors.push(
         new FilesystemMetadataCollector({
           approvedRoots: policy.approved_roots,
+          covered: (coverage) => { if (generation === this.collectorGeneration && !this.closed) this.covered(coverage); },
         }),
       );
     if (policy.approved_roots.length)
       this.collectors.push(new RepositoryCollector(policy.approved_roots));
-    for (const c of this.collectors)
+    const started = this.collectors;
+    for (const c of started) {
       try {
         await c.start((o) => void accept(o));
       } catch {
         this.lastError = "COLLECTOR_UNAVAILABLE";
+        // Half a start is no start: whatever it had already opened is closed.
+        await c.stop().catch(() => {});
       }
+      if (generation !== this.collectorGeneration) { for (const old of started) await old.stop().catch(() => {}); return; }
+    }
+  }
+  /** What the file collector can watch now. A folder it cannot watch is said, not passed off as quiet. */
+  private covered(coverage: CollectorCoverage | undefined) {
+    if (JSON.stringify(coverage) === JSON.stringify(this.coverage)) return;
+    this.coverage = coverage;
+    this.notify({ type: "collector_coverage", coverage });
   }
   /** Says, for every desktop source, that its last observation may no longer hold, and why. */
   private unknown(reason: "locked" | "suspended") {
@@ -1222,6 +1242,7 @@ export class MemoryService {
         maintenance_error: this.maintenanceError,
         workspace: this.liveSnapshot(),
         collectors: this.collectors.length,
+        coverage: this.coverage?.roots.map((root) => ({ source: this.coverage!.source, ...root })) || [],
       };
     }
     if (method === "retry") {

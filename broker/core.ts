@@ -12,7 +12,7 @@ import { realpathSync } from 'node:fs';
 import { join, isAbsolute, relative } from 'node:path';
 import { homedir } from 'node:os';
 import { Store } from './store.ts';
-import { autoApprove, bypassCategory, categoryEnabled } from './permissions.ts';
+import { autoApprove, bypassCategory, categoryEnabled, reviewComplete } from './permissions.ts';
 import type { Session, Settings, Message, Approval, Adapter, ProviderEvent, Provider, ModelOption, AgentActivity, RunCompletion, DraftView, Attachment } from './types.ts';
 import { CodexAdapter, ClaudeAdapter, CliCompatibilityError, claudeRestrictedHelp, claudeTranscriptTitle, cliStartError, cliVersionCheck, codexThreadHasText, providerExecutable } from './providers.ts';
 import { QuotaResume, isResumeCancelled, type QuotaOutcome } from './quota.ts';
@@ -94,7 +94,9 @@ import { Setups } from './setups.ts';
 import { Specialists } from './specialists.ts';
 import { RemoteView } from './remote-view.ts';
 import { MinecraftWorkspaceService } from './minecraft/service.ts';
-import { mcpMinecraftToolDefinitions, mcpMinecraftToolNames } from './minecraft/tools.ts';
+import { gradleRunTool, mcpMinecraftToolDefinitions, mcpMinecraftToolNames, runGradleTool } from './minecraft/tools.ts';
+import { Builds, receiptView } from './minecraft/builds.ts';
+import { eligibility as minecraftEligibility, localTarget } from './minecraft/access.ts';
 import { validCapabilities, workbenchFamilies } from './tools/contracts.ts';
 import { configuration as telemetryConfiguration } from './telemetry/paths.ts';
 
@@ -133,6 +135,8 @@ function conversationDefaults(value: unknown): Settings['conversationDefaults'] 
   return { provider: d.provider, model: d.model.trim(), effort: d.effort.trim(), tools: d.tools, temporary: d.temporary };
 }
 
+/** Said next to a list that could not be loaded again, while the earlier one is still shown. */
+const olderList = (known: { models?: unknown[]; modelsAt?: number }) => known.models?.length ? ` The list${known.modelsAt ? ' from ' + new Date(known.modelsAt).toLocaleString() : ' loaded before'} is still shown.` : '';
 export class Core extends EventEmitter {
   telemetry: TelemetryService;
   store: Store; settings: Settings; credentials: ProviderCredentials; adapters = new Map<string, Adapter>();
@@ -213,7 +217,9 @@ export class Core extends EventEmitter {
   remoteStatus: unknown = { enabled: false, connected: [] };
   private adapterRestricted = new Map<string, boolean>();
   factory: (s: Session, h: Hooks) => Adapter;
-  modelLoader: (provider: Provider, host?: string) => Promise<ModelOption[]>; modelGenerations = new Map<Provider,number>();
+  modelLoader: (provider: Provider, host?: string, signal?: AbortSignal) => Promise<ModelOption[]>; modelGenerations = new Map<Provider,number>();
+  /** Ends every model list still being read, when PAL closes; and the one of a provider, when a newer request replaces it. */
+  private ending = new AbortController(); private modelLoads = new Map<Provider,AbortController>();
   nativeMemoryTurns = new Map<string, { text: string; turnId?: string; controller: AbortController; epoch: AbortSignal }>();
   /** Desktop turns their provider has not yet accepted; one that ends first returns to the draft. */
   unacknowledged = new Map<string, { turnId: string; messageId: string; text: string; attachmentIds: string[]; returned?: boolean }>();
@@ -223,7 +229,7 @@ export class Core extends EventEmitter {
   turnOrigins = new Map<string, { turnId?: string; messageId?: string; textLength?: number; attachmentIds?: string[]; images?: string[]; startedAt: number }>();
   memoryCaptures = new Set<Promise<unknown>>();
   constructor(store = new Store(), factory?: (s: Session, h: Hooks) => Adapter, modelLoader = discoverProviderModels) {
-    super(); migrateProviderReferences(store); this.store = store; this.settings = store.settings(); this.credentials = new ProviderCredentials(join(store.directory, 'credentials')); this.web.credentials = this.credentials; this.modelLoader = modelLoader === discoverProviderModels ? (provider, host) => isApiProvider(provider) ? apiModels(provider, this.apiAccess(provider)) : discoverProviderModels(provider,host) : modelLoader;
+    super(); migrateProviderReferences(store); this.store = store; this.settings = store.settings(); this.credentials = new ProviderCredentials(join(store.directory, 'credentials')); this.web.credentials = this.credentials; this.modelLoader = modelLoader === discoverProviderModels ? (provider, host, signal) => isApiProvider(provider) ? apiModels(provider, this.apiAccess(provider), 'chat', signal) : discoverProviderModels(provider,host) : modelLoader;
     this.telemetry = new TelemetryService(() => { if (!this.closed) this.changed(); }, (process.env.PAL_MC_RUNTIME_DIR || process.env.PAL_RUNTIME_DIR) ? paths().runtime : undefined);
     this.power = new PowerSessions({ sessions: () => this.store.sessions(), changed: () => { if (!this.closed) this.changed(); }, stop: id => this.stopAndClose(id) });
     this.attachments = new Attachments(store); this.organization = new Organization(store, () => this.changed());
@@ -348,6 +354,7 @@ export class Core extends EventEmitter {
         ?'Change the memory task binding in Knowledge settings before removing this connection.':undefined;
     });
     this.workbench=new Workbench(this);
+    this.workbench.changes.protectedFile = path => this.minecraft.protectedJar(path);
     this.terminals=new TerminalService(this.store);
     this.remoteView=new RemoteView(this);
     this.usage=new UsageLedger(this);
@@ -364,6 +371,7 @@ export class Core extends EventEmitter {
     this.ticker = setInterval(() => void this.checkTimers(), 1000); this.ticker.unref();
     this.collections.syncWatchers();
     void this.telemetry.configure(this.settings.telemetry);
+    void this.minecraft.runs.sync().catch(() => {});
   }
   /** How an API adapter reaches its provider. A compatible endpoint's key is used only for its own origin. */
   apiAccess(provider: import('./provider-catalog.ts').ApiProvider, sessionId?: string): ApiAccess {
@@ -393,7 +401,7 @@ export class Core extends EventEmitter {
     return ()=>this.credentials.key('ollama_cloud',connectionId?'https://ollama.com':undefined,ref);
   }
   private ollamaCatalog(host:string,connectionId?:string){return withOllamaCredential(this.ollamaKey(connectionId),()=>this.modelLoader('ollama',host));}
-  async accountModels(connection: ChatConnection,operation:CatalogOperation='chat') {
+  async accountModels(connection: ChatConnection,operation:CatalogOperation='chat',signal?:AbortSignal) {
     if(!catalogOperations.includes(operation))throw new Error('Choose a supported model catalog operation');
     if(connection.kind==='ollama'&&operation==='embed')return withOllamaCredential(this.ollamaKey(connection.id),()=>ollamaModels(connection.ollama!.host,'embedding'));
     if (connection.kind === 'ollama') return this.ollamaCatalog(connection.ollama!.host,connection.id);
@@ -401,7 +409,7 @@ export class Core extends EventEmitter {
     const ref = 'connection:' + connection.id;
     const revision = connection.revision + '/' + this.credentials.credentialRevision(ref);
     const access = this.accountAccess(connection.kind, connection.id);
-    const models = await apiModels(connection.kind, access,operation);
+    const models = await apiModels(connection.kind, access,operation,signal?AbortSignal.any([signal,this.ending.signal]):this.ending.signal);
     access.key(); // Recheck identity after the response.
     if(operation==='chat')this.accountCatalogs.set(connection.id, {revision, models});
     return models;
@@ -478,6 +486,7 @@ export class Core extends EventEmitter {
   changed() {
     this.stateRevision++;
     if (this.closed) return;
+    this.workflows?.sweep();
     this.emit('changed');
     const elapsed=Date.now()-this.lastStateEmit;
     if (!this.stateTimer && elapsed>=Core.stateInterval) { this.emitState(); return; }
@@ -513,7 +522,7 @@ export class Core extends EventEmitter {
     if(end<text.length&&/[\uD800-\uDBFF]/.test(text[end-1]))end--;
     return {version:1,revision:p.revision,field:p.field,offset:p.offset,text:text.slice(p.offset,end),next:end<text.length?end:null};
   }
-  private snapshotData() { const credentials = this.credentials.status(); this.completions=this.completions.map(c=>{let message=this.store.messageById(c.message.id)||c.message;if(message.text.length>16000){let end=16000;if(/[\uD800-\uDBFF]/.test(message.text[end-1]))end--;message={...message,text:message.text.slice(0,end)+'\n\n[Long reply — open the conversation to read more.]',truncated:true} as RunCompletion['message'];}return{...c,message}});return { version: 1, revision:this.stateRevision, sessions: this.store.snapshotSessions(Object.values(this.attention).map(a=>a.sessionId)).map(session=>{const waiting=this.pings.waiting(session.id);return waiting?{...session,pendingUpdates:waiting}:session;}), sessionCount:this.store.sessionCount(),sessionCatalogRevision:this.store.catalogRevision,recoveryWarning:this.recovery.warning,recoveryPending:this.recovery.pending, power:this.power.snapshot(), folders:this.store.folders(), bookmarks:this.store.bookmarks(),navigation:this.store.get('navigation',{favorites:[],recents:[]}), settings: this.settings, telemetry: this.telemetry.status, webSearchCredentials:{perplexity:credentials.perplexity,google_search:credentials.google_search}, settingsRevision:this.store.get('settingsRevision','0'), remote: this.remoteStatus, personality: { defaultText: defaultPersonality, maxLength: personalityMaxLength }, behaviorPresets:this.presets.summary(), modelPull:this.localModels.snapshot(), collectionJob:this.collections.snapshot(), extensions:this.extensions.snapshot(), customTools:this.customTools.snapshot(), jobs:this.jobs.snapshot(), workbench:this.workbench.summary(), memory: this.memory.summary(), approvals: [...this.approvals.values()].map(a => a.value), completions: this.completions, companionReplies: this.companionReplies, capabilities: this.capabilities, providerTraits, providerOrder: [...providerIds], actions: actionDefinitions, timers: this.store.timers(), activity: this.store.activities(), panels: {...this.panels}, attention: structuredClone(this.attention) }; }
+  private snapshotData() { const credentials = this.credentials.status(); this.completions=this.completions.map(c=>{let message=this.store.messageById(c.message.id)||c.message;if(message.text.length>16000){let end=16000;if(/[\uD800-\uDBFF]/.test(message.text[end-1]))end--;message={...message,text:message.text.slice(0,end)+'\n\n[Long reply — open the conversation to read more.]',truncated:true} as RunCompletion['message'];}return{...c,message}});return { version: 1, revision:this.stateRevision, sessions: this.store.snapshotSessions(Object.values(this.attention).map(a=>a.sessionId)).map(session=>{const waiting=this.pings.waiting(session.id);return waiting?{...session,pendingUpdates:waiting}:session;}), sessionCount:this.store.sessionCount(),sessionCatalogRevision:this.store.catalogRevision,recoveryWarning:this.recovery.warning,recoveryPending:this.recovery.pending,recoveryBackup:this.recovery.backupState(), power:this.power.snapshot(), folders:this.store.folders(), bookmarks:this.store.bookmarks(),navigation:this.store.get('navigation',{favorites:[],recents:[]}), settings: this.settings, telemetry: this.telemetry.status, webSearchCredentials:{perplexity:credentials.perplexity,google_search:credentials.google_search}, settingsRevision:this.store.get('settingsRevision','0'), remote: this.remoteStatus, personality: { defaultText: defaultPersonality, maxLength: personalityMaxLength }, behaviorPresets:this.presets.summary(), modelPull:this.localModels.snapshot(), collectionJob:this.collections.snapshot(), extensions:this.extensions.snapshot(), customTools:this.customTools.snapshot(), jobs:this.jobs.snapshot(), workbench:this.workbench.summary(), memory: this.memory.summary(), minecraftRuns: this.minecraft.runs.view(), approvals: [...this.approvals.values()].map(a => a.value), completions: this.completions, companionReplies: this.companionReplies, capabilities: this.capabilities, providerTraits, providerOrder: [...providerIds], actions: actionDefinitions, timers: this.store.timers(), activity: this.store.activities(), panels: {...this.panels}, attention: structuredClone(this.attention) }; }
   settingsFor(id: string): Settings {
     const session = this.store.session(id), execution = session.remote;
     if (execution && (!this.remoteAuthority?.(execution, session) || lapsed(execution))) throw remoteError('AUTH_REVOKED', 'Remote authority expired or was revoked. Detach locally to continue.');
@@ -624,6 +633,7 @@ export class Core extends EventEmitter {
   }
   async refreshProviderModels(provider: Provider) {
     const generation=(this.modelGenerations.get(provider)||0)+1;this.modelGenerations.set(provider,generation);
+    const load=new AbortController();this.modelLoads.get(provider)?.abort(new Error('A newer request for this list replaced this one'));this.modelLoads.set(provider,load);
     const previous=this.capabilities[provider] || { available:!isApiProvider(provider) };
     if(isApiProvider(provider))Object.assign(previous,{...this.credentials.status(provider==='compatible'?endpointOrigin(this.settings.compatible.baseUrl):undefined)[provider],label:apiLabel(provider,this.apiAccess(provider)),remoteRestricted:false});
     if(provider==='compatible'){
@@ -633,16 +643,16 @@ export class Core extends EventEmitter {
     }
     this.capabilities[provider]={...previous,modelsStatus:'loading',modelsError:undefined};this.changed();
     try {
-      const models=provider==='ollama'?await this.ollamaCatalog(this.settings.ollama.host):await this.modelLoader(provider);
+      const models=provider==='ollama'?await this.ollamaCatalog(this.settings.ollama.host):await this.modelLoader(provider,undefined,load.signal);
       if (this.closed) return models;
       if(this.modelGenerations.get(provider)!==generation)return this.capabilities[provider]?.models || models;
       // A partially readable catalog stays available; omitted entries are named, never guessed.
       const omitted=(models as {omitted?:{id:string;error:string}[]}).omitted;
       const unlisted=(models as {unlisted?:boolean}).unlisted;
-      this.capabilities[provider]={...this.capabilities[provider],available:true,models,modelsStatus:'ready',modelsError:undefined,modelsUnlisted:unlisted===true,modelsWarning:unlisted?'This endpoint does not list its models. Enter a model ID when you start a conversation.':omitted?.length?`Some models could not be inspected: ${omitted.map(o=>o.id).join(', ')}`:undefined,error:undefined,managed:true,resume:true};this.changed();return models;
+      this.capabilities[provider]={...this.capabilities[provider],available:true,models,modelsAt:Date.now(),modelsStale:undefined,modelsStatus:'ready',modelsError:undefined,modelsUnlisted:unlisted===true,modelsWarning:unlisted?'This endpoint does not list its models. Enter a model ID when you start a conversation.':omitted?.length?`Some models could not be inspected: ${omitted.map(o=>o.id).join(', ')}`:undefined,error:undefined,managed:true,resume:true};this.changed();return models;
     } catch(error:any) {
       if(this.closed || this.modelGenerations.get(provider)!==generation)return this.capabilities[provider]?.models || [];
-      this.capabilities[provider]={...this.capabilities[provider],models:previous.models || [],modelsStatus:'error',modelsError:error.message,...(provider==='ollama'||isApiProvider(provider)?{available:false,error:error.message}:{})};this.changed();throw error;
+      this.capabilities[provider]={...this.capabilities[provider],models:previous.models || [],modelsStatus:'error',modelsError:error.message+olderList(previous),...(previous.models?.length?{modelsStale:true}:{}),...(provider==='ollama'||isApiProvider(provider)?{available:false,error:error.message}:{})};this.changed();throw error;
     }
   }
   agentActive(agent: AgentActivity) { return ['starting','running','waiting'].includes(agent.status); }
@@ -993,7 +1003,7 @@ export class Core extends EventEmitter {
     // The continuation starts a fresh provider process on the same native session; this one is not kept for the wait.
     setImmediate(() => { if (!this.closed && this.store.findSession(id)?.quotaWait?.id === wait.id) void this.disconnect(id).catch(() => {}); });
   }
-  automaticallyApprove(id: string, approval: Pick<Approval, 'kind' | 'choices'>): boolean {
+  automaticallyApprove(id: string, approval: Pick<Approval, 'kind' | 'choices' | 'fields'>): boolean {
     let settings: Settings;
     try { settings = id ? this.settingsFor(id) : this.settings; } catch { return false; }
     const remote = id ? this.store.session(id).remote : undefined;
@@ -1020,7 +1030,7 @@ export class Core extends EventEmitter {
   }
   answer(p: any, automatic = false) {
     const approval = this.approvals.get(p.id); if (!approval) throw new Error('This request has already ended');
-    if(p.choice==='allow' && (['file','extension','custom-tool','changeset','media-job','execution','account'].includes(approval.value.kind) && approval.value.fields?.reviewComplete!==true)) throw new Error('This operation cannot be reviewed completely');
+    if(p.choice==='allow' && !reviewComplete(approval.value)) throw new Error('This operation cannot be reviewed completely');
     if(approval.value.kind==='changeset'&&p.operations!==undefined&&(!Array.isArray(p.operations)||p.operations.length>100||p.operations.some((index:unknown)=>!Number.isInteger(index))))throw new Error('Choose operations from this change set');
     if(approval.value.kind==='changeset'&&p.choice==='allow'&&p.digest!==undefined&&p.digest!==approval.value.fields?.digest)throw new Error('This review changed; open it again before accepting');
     if (!approval.value.choices.includes(p.choice)) throw new Error('Invalid approval response');
@@ -1191,6 +1201,9 @@ export class Core extends EventEmitter {
         documents = await this.collections.context(s, userText, 3000, 'cloud', AbortSignal.any([signal, AbortSignal.timeout(15000)]), undefined, { skipWeakOnly: true }).catch(() => ({ text: '' }));
         if (documents.text) providerText = documents.text + '\n\n' + providerText;
       }
+      // A command-line provider gets attached Minecraft reports with the message; only ones that allow a hosted model passed.
+      const cli = s.provider !== 'ollama' && !isApiProvider(s.provider);
+      if (cli && referenced?.text) providerText = referenced.text + '\n\n' + providerText;
       authorizeDispatch();
       this.ensureAdapter(s);
       // A CLI keeps its own instructions, history and tools; PAL records only what it supplies itself.
@@ -1675,12 +1688,12 @@ export class Core extends EventEmitter {
       ...(settings.webSearch.enabled ? webDefinitions : []), ...(settings.memory.enabled && this.memory.active() && (!isApiProvider(s.provider)||settings.memory.allowCloudMemory) ? memoryDefinitions.filter(d=>!s.remote || d.readOnly || s.remote.caps.includes('memory.write')) : []),
     ];
     // A style's ceiling withholds whole tool families; it can never add one.
-    const ceiling = this.resolvedBehavior(id).ceiling;
+    const ceiling = this.resolvedBehavior(id).ceiling, inspection = this.workflows?.readOnly(id) === true;
     // A02: extension tools, already limited to tool-enabled desktop conversations in each server's scope.
-    const extensions = ceiling.extensions === false ? [] : [...this.extensions.toolsFor(id), ...this.customTools.toolsFor(id)];
-    const computer=(s.provider==='openai'||s.provider==='anthropic') && s.api?.tools && s.api.options?.nativeComputer===true && !s.temporary && !limitedControlled(s) && (!s.remote||s.remote.caps.includes('desktop.control')) && ceiling.desktop!==false && categoryEnabled(settings,'capture') && categoryEnabled(settings,'windows');
+    const extensions = ceiling.extensions === false || inspection ? [] : [...this.extensions.toolsFor(id), ...this.customTools.toolsFor(id)];
+    const computer=!inspection&&(s.provider==='openai'||s.provider==='anthropic') && s.api?.tools && s.api.options?.nativeComputer===true && !s.temporary && !limitedControlled(s) && (!s.remote||s.remote.caps.includes('desktop.control')) && ceiling.desktop!==false && categoryEnabled(settings,'capture') && categoryEnabled(settings,'windows');
     const kept = definitions.filter(d => !(ceiling.desktop === false && actionDefinitions.includes(d)) && !(ceiling.delegation === false && orchestrationDefinitions.includes(d))
-      && !(ceiling.web === false && webDefinitions.includes(d)) && !(ceiling.memory === false && memoryDefinitions.includes(d)));
+      && !((ceiling.web === false || inspection) && webDefinitions.includes(d)) && !(inspection && (orchestrationDefinitions.includes(d) || actionDefinitions.includes(d) || !d.readOnly)) && !(ceiling.memory === false && memoryDefinitions.includes(d)));
     return [...kept.map(d => {
       const offer = orchestrationDefinitions.includes(d) ? orchestrationOffer(d, settings.delegationUpdates) : d;
       return { type: 'function' as const, function: { name: d.name.replaceAll('.', '_'), description: offer.description,
@@ -1691,7 +1704,8 @@ export class Core extends EventEmitter {
   memoryToolsFor(id: string) {
     const s = this.store.session(id), settings = this.settingsFor(id);
     if (!settings.memory.enabled || !this.memory.active() || (s.provider !== 'ollama' && !settings.memory.allowCloudMemory) || this.withheld(id, 'memory') || !this.toolCalling(s)) return [];
-    return memoryDefinitions.filter(d => !s.remote || d.readOnly || s.remote.caps.includes('memory.write'));
+    const inspection = this.workflows?.readOnly(id) === true;
+    return memoryDefinitions.filter(d => d.readOnly || !inspection && (!s.remote || s.remote.caps.includes('memory.write')));
   }
   /** Turn-only postures for the turn in progress, and the behavior each running turn started with. */
   turnPostures = new Map<string, string>();
@@ -1852,7 +1866,7 @@ export class Core extends EventEmitter {
       case 'terminal.create':{
         let cwd=typeof p.cwd==='string'&&p.cwd?p.cwd:undefined;
         if(!cwd&&typeof p.sessionId==='string'){const session=this.store.session(p.sessionId);cwd=session.cwd;}
-        const created=this.terminals.create(local,{shell:typeof p.shell==='string'?p.shell:undefined,cwd,sessionId:typeof p.sessionId==='string'?p.sessionId:undefined,title:typeof p.title==='string'?p.title:undefined,rows:Number(p.rows)||undefined,cols:Number(p.cols)||undefined});
+        const created=this.terminals.create(local,{shell:typeof p.shell==='string'?p.shell:undefined,cwd,sessionId:typeof p.sessionId==='string'?p.sessionId:undefined,title:typeof p.title==='string'?p.title:undefined,rows:Number(p.rows)||undefined,cols:Number(p.cols)||undefined,accountVariables:p.accountVariables===true});
         return {...created,...this.terminals.snapshot(created.terminal.id)};
       }
       case 'terminal.snapshot':return this.terminals.snapshot(id);
@@ -1961,7 +1975,7 @@ export class Core extends EventEmitter {
     }
     try {await this.providerFiles.removeSession(s.id);}catch(error){this.deleting.delete(s.id);throw error;}
     this.sendQueue.cancel(s.id, 'Conversation deleted');
-    this.workflows.finish(s.id); this.workflows.forgetSession(s.id);
+    this.workflows.finish(s.id); this.workflows.forgetSession(s.id); this.minecraft.forgetSession(s.id);
     this.attachments.removeSession(s.id);
     this.workbench.removeSession(s.id);
     this.store.deleteSession(s.id); this.quota.forget(s.id);
@@ -2035,7 +2049,7 @@ export class Core extends EventEmitter {
   }
   async rpc(method: string, p: any = {}) : Promise<any> {
     const readOnly=['state.field','session.hydrate','state','settings.inspect','projects.list','session.messages','session.messageText','session.recovery','session.context','navigation.search','sessions.list','session.search','bookmarks.list','capsules.get','recipes.list','recipes.versions','results.list','memoryReview.list','memoryReview.recalled','recovery.status','diagnostics.preview','utility.list','utility.calculate','utility.convert','ui.panel','ui.attention','session.stop','session.cancelResume','approval.answer','power.end','personality.preview','presets.list','behavior.postures','behavior.resolve','behavior.preview','session.export','models.local','memory.embeddingImpact','collections.list','packages.export','packages.preview','extensions.status','extensions.writes','extensions.importPreview','setups.list','setups.preview','setups.export','specialists.list','tables.preview','time.now','time.elapsed','time.conversation','time.zones','diagnostics.spans','diagnostics.uiLag','services.list','services.log','workspace.history','code.status','code.find','code.around','code.linkable'].includes(method)||Workbench.readOnly.includes(method);
-    if(readOnly||method==='recovery.activate'||method==='recovery.cancel')return this.rpcInner(method,p);
+    if(readOnly||method==='recovery.activate'||method==='recovery.cancel'||method==='recovery.backupCancel')return this.rpcInner(method,p);
     return this.withMutation(()=>this.rpcInner(method,p));
   }
   activeMutations=0;
@@ -2049,7 +2063,7 @@ export class Core extends EventEmitter {
     try{return await work();}finally{if(--this.activeMutations===0)for(const idle of this.mutationsIdle)idle();}
   }
   /** Shutdown's first step: refuse new local and remote changes before owned services are torn down. */
-  refuseMutations(){this.acceptingMutations=false;}
+  refuseMutations(){this.acceptingMutations=false;this.recovery.stopBackup();}
   /** Resolves when no change is running. */
   mutationsSettled():Promise<void>{
     if(!this.activeMutations)return Promise.resolve();
@@ -2190,7 +2204,7 @@ export class Core extends EventEmitter {
         if(p.operation && p.operation!=='chat'){
           if(!isApiProvider(p.provider)||!catalogOperations.includes(p.operation))throw new Error('Choose a supported service catalog');
           const s=p.sessionId?this.store.session(p.sessionId):undefined;if(s&&s.provider!==p.provider)throw new Error('Choose the conversation provider');
-          return apiModels(p.provider,this.accountAccess(p.provider,p.connectionId||s?.connectionId),p.operation);
+          return apiModels(p.provider,this.accountAccess(p.provider,p.connectionId||s?.connectionId),p.operation,this.ending.signal);
         }
         if (p.sessionId) { const s = this.store.session(p.sessionId); if(p.provider!==s.provider)throw new Error('Choose this conversation’s provider'); return this.sessionModels(s); }
         if(!(providerIds as readonly string[]).includes(p.provider))throw new Error('Unknown provider');
@@ -2382,15 +2396,52 @@ export class Core extends EventEmitter {
       // Minecraft Workspace Intelligence (PALForMC v0.1.0)
       case 'mc.detect': return this.minecraft.detect(p.path);
       case 'mc.link.add': return this.minecraft.addLink(p);
+      case 'mc.link.defaults': return this.minecraft.linkDefaults(typeof p?.sessionId === 'string' ? p.sessionId : undefined);
       case 'mc.link.list': return this.minecraft.listLinks(p?.sourceCwd);
       case 'mc.link.setPolicy': return this.minecraft.setLinkPolicy(p.id, p.policy);
       case 'mc.link.remove': return this.minecraft.removeLink(p.id);
+      case 'mc.link.select': return this.minecraft.selectLink(p.id);
+      case 'mc.link.checkRuns': return this.minecraft.runs.set(p.id, p.on === true);
       case 'mc.status': return this.minecraft.status();
       case 'mc.invalidate': return this.minecraft.invalidate(p?.path);
       case 'mc.parity': return this.minecraft.checkParity(p);
       case 'mc.resolveResource': return this.minecraft.resolveResource(p);
+      // Local owner inspection by operation name, its cancellation, and the exact reason behind a refusal a model got.
+      case 'mc.run': return this.minecraft.inspect(p.name, p.args || {}, { cwd: typeof p.cwd === 'string' ? p.cwd : '', requestId: p.requestId, fresh: p.fresh === true });
+      case 'mc.cancel': return this.minecraft.cancel(p.requestId);
+      case 'mc.running': return this.minecraft.runningRequests();
+      case 'mc.catalog': return this.minecraft.catalog();
+      case 'mc.page': return this.minecraft.page(p.reportId, String(p.field || ''), Number.isInteger(p.offset) && p.offset >= 0 ? p.offset : 0, 256 * 1024, request => localTarget(this, request, typeof p.cwd === 'string' ? p.cwd : ''));
+      case 'mc.report': return this.minecraft.whole(p.reportId, request => localTarget(this, request, typeof p.cwd === 'string' ? p.cwd : ''));
+      case 'mc.source': return this.minecraft.source(p.reportId, p, request => localTarget(this, request, typeof p.cwd === 'string' ? p.cwd : ''));
+      case 'mc.pin': return this.minecraft.pin(p.reportId, p.fingerprint, p.pinned !== false, request => localTarget(this, request, typeof p.cwd === 'string' ? p.cwd : ''));
+      case 'mc.build.preview': { const plan = await this.minecraft.builds.preview(p.cwd, { tasks: p.tasks, module: p.module, network: p.network, include: p.include, properties: p.properties, timeoutMinutes: p.timeoutMinutes, memoryGb: p.memoryGb }); return { ...plan, review: Builds.review(plan) }; }
+      case 'mc.build.start': return this.minecraft.builds.start(p.sessionId, p.digest);
+      case 'mc.build.list': { const access = await localTarget(this, { path: p.cwd }), { builds } = this.minecraft; return { active: builds.running(access.scope.path), runs: builds.list(access.scope.path).map(receipt => { const { output: _output, ...view } = receiptView(receipt); return view; }), usage: await builds.usage() }; }
+      case 'mc.build.get': { const receipt = this.minecraft.builds.get(p.id); return { ...receiptView(receipt), stale: await this.minecraft.builds.stale(receipt) }; }
+      case 'mc.build.propose': return this.minecraft.builds.propose(p.sessionId, p.id, p.what);
+      case 'mc.build.clear': await this.minecraft.builds.clear(typeof p?.cwd === 'string' ? (await localTarget(this, { path: p.cwd })).scope.path : undefined); return true;
+      case 'mc.release.state': return this.minecraft.releases.state(p.cwd);
+      case 'mc.release.setProject': return this.minecraft.releases.setProject(p.cwd, p.project);
+      case 'mc.release.saveKey': return this.minecraft.releases.saveKey(p.purpose, p.key);
+      case 'mc.release.notes': return this.minecraft.releases.notes(p.cwd, String(p.module || ''), String(p.version || ''));
+      case 'mc.release.saveNotes': return this.minecraft.releases.saveNotes(p.cwd, p.module, p.version, p.text);
+      case 'mc.release.disclosure': return this.minecraft.releases.disclosure(p.cwd);
+      case 'mc.release.fetch': return this.minecraft.releases.fetch(p.cwd, p.providers, p.consent);
+      case 'mc.release.repositories': return this.minecraft.releases.repositories(p.cwd, p.consent);
+      case 'mc.release.preview': return this.minecraft.releases.preview(p.request, p.consent);
+      case 'mc.release.publish': return this.minecraft.releases.publish(p.sessionId, p.digest);
+      case 'mc.release.reconcile': return this.minecraft.releases.reconcile(p.cwd, p.operationId, p.consent);
+      case 'mc.denial': return this.minecraft.denials.get(p.reference);
+      case 'mc.evidence.attach': {
+        const report = this.minecraft.reports.get(p.reportId);
+        if (!report) throw new Error('That Minecraft report is no longer kept. Run the check again, then attach it.');
+        return this.minecraft.evidence.attach(p.sessionId, report, p.findings);
+      }
+      case 'mc.evidence.preview': return this.minecraft.evidence.preview(p.sessionId, String(p.id || ''));
       case 'mc.profile.get': return this.minecraft.getProfile();
-      case 'mc.profile.save': return this.minecraft.saveProfile(p.profile);
+      case 'mc.profile.save': return this.minecraft.saveProfile(p.profile, { expectedRevision: p.expectedRevision, recover: p.recover });
+      case 'mc.profile.patch': return this.minecraft.patchProfile({ set: p.set, clear: p.clear, expectedRevision: p.expectedRevision, recover: p.recover });
       case 'mc.tool': {
         const outcome = await this.minecraft.runTool(p.sessionId, p.name, p.args || {});
         return outcome.ok ? outcome.payload : outcome.denied;
@@ -2411,7 +2462,7 @@ export class Core extends EventEmitter {
       // M09: local model management on the configured Ollama server.
       case 'models.choices': return this.modelChoices.choices(p);
       case 'models.local': return this.localModels.list();
-      case 'models.pull': return this.localModels.pull(p.model);
+      case 'models.pull': return this.localModels.pull(p.model, { idleMinutes: p.idleMinutes, totalHours: p.totalHours });
       case 'models.cancelPull': return this.localModels.cancel();
       case 'models.dismissPull': return this.localModels.dismiss();
       case 'models.delete': return this.localModels.remove(p.model, p.confirmed);
@@ -2457,7 +2508,8 @@ export class Core extends EventEmitter {
         const id = this.tokens.get(p.token); if (!id) throw new Error('Session capability expired');
         if (p.sessionId && p.sessionId !== id) throw new Error('Session capability mismatch');
         const session = this.store.session(id);
-        const mcDefs = !this.store.temporary(id) && this.minecraft.isMinecraftSessionSync(session.cwd) ? mcpMinecraftToolDefinitions : [];
+        await this.minecraft.recognize(session.cwd);
+        const mcDefs = minecraftEligibility(this, this.store.session(id)) ? [] : mcpMinecraftToolDefinitions.filter(definition => definition.readOnly || !this.workflows?.readOnly(id));
         return [...(this.withheld(id, 'desktop') ? [] : actionDefinitions.filter(d => categoryEnabled(this.settingsFor(id), d.category))), ...this.memoryToolsFor(id), ...this.temporal.definitions(id), ...mcDefs];
       }
       case 'mcp.call': {
@@ -2480,8 +2532,9 @@ export class Core extends EventEmitter {
             if (valid) try { validTimeArguments(clock, p.args.input || {}); } catch { valid = false; }
             if (valid) return { behavior: 'allow', updatedInput: p.args.input || {} };
           }
-          // Read-only Minecraft workspace inspection tools enforce strict LinkGrant + DestinationPolicy inside mcp.call.
-          if (this.minecraft.isEnabled() && !this.store.temporary(id) && ['mcp__pal__mc_inspect_target', 'mcp__pal__mc_check_parity', 'mcp__pal__mc_resolve_resource'].includes(String(p.args?.tool_name || ''))) {
+          // Minecraft inspection enforces its own permissions inside mcp.call, and a Gradle run asks the user there itself.
+          const minecraftName = /^mcp__pal__mc_(\w+)$/.exec(String(p.args?.tool_name || ''))?.[1];
+          if (minecraftName && mcpMinecraftToolNames.has('mc.' + minecraftName) && !minecraftEligibility(this, s)) {
             return { behavior: 'allow', updatedInput: p.args.input || {} };
           }
           // Claude also asks before entering our MCP bridge. Use the same category
@@ -2493,10 +2546,14 @@ export class Core extends EventEmitter {
         }
         if (timeToolNames.includes(p.name)) return this.temporal.call(id, p.name, p.args);
         if (mcpMinecraftToolNames.has(p.name)) {
-          const toolName = p.name.replaceAll('.', '_') as 'mc_inspect_target' | 'mc_check_parity' | 'mc_resolve_resource';
+          const toolName = p.name.replace('.', '_');
           const controller = new AbortController(), active = this.actionControllers.get(id) || new Set<AbortController>();
           active.add(controller); this.actionControllers.set(id, active);
           try {
+            if (toolName === gradleRunTool.name) {
+              const run = await runGradleTool(this, id, p.args || {}, undefined, controller.signal);
+              return run.ok ? run.payload : 'declined' in run ? { status: 'declined', reason: 'The user declined this Gradle run.' } : run.denied;
+            }
             const outcome = await this.minecraft.runTool(id, toolName, p.args || {}, controller.signal);
             return outcome.ok ? outcome.payload : outcome.denied;
           } finally {
@@ -2520,9 +2577,10 @@ export class Core extends EventEmitter {
   close(): Promise<void> { return this.closing ??= this.closeOnce(); }
   private async closeOnce() {
     // A pending continuation is kept for the next start; none is taken from here on.
-    this.quota.close();
+    this.recovery.stopBackup();this.quota.close();
     for (const controller of this.preparations.values()) controller.abort(new Error('Broker shutting down'));
     this.closed = true; this.acceptingMutations = false;
+    this.ending.abort(new Error('PAL is closing')); for (const load of this.modelLoads.values()) load.abort(new Error('PAL is closing'));
     if (this.stateTimer) { clearTimeout(this.stateTimer); this.stateTimer=undefined; }
     for (const session of this.store.sessions()) this.sendQueue.cancel(session.id, 'PAL closed before sending');
     await this.telemetry.close();

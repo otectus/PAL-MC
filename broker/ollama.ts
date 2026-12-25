@@ -6,6 +6,7 @@ import type { Adapter, ModelOption, Session, SendOptions, Source } from './types
 import type { Hooks } from './providers.ts';
 import { personalityInstructions } from './personality.ts';
 import { HttpStatusError, transientHttpStatuses, withHttpRetry } from './http-retry.ts';
+import { errorDetail, errorText } from './provider-http.ts';
 import { ToolProgress } from './tool-progress.ts';
 import { toolCall } from './tool-activity.ts';
 import { continuityBlock, continuityNote, estimateTokens, omittedNote, operatingRules, type PlanLayer, type TurnPlan } from './context-plan.ts';
@@ -103,6 +104,8 @@ export function ollamaHost(value: unknown): string {
   return url.href.replace(/\/+$/, '');
 }
 
+/** What was sent without the name of the model, which an error may repeat. */
+const spoken = (body: unknown) => body === undefined ? '' : JSON.stringify({ ...body as object, model: undefined });
 // Do not follow redirects with conversation text or explicitly shared images.
 async function request(host: string, path: string, body: unknown, signal: AbortSignal, acceptance: SendOptions = {}) {
   return withHttpRetry(async()=>{
@@ -129,11 +132,10 @@ async function request(host: string, path: string, body: unknown, signal: AbortS
       }
       if ((body as any)?.messages?.some((m:OllamaMessage)=>/^<(?:pal|cere)_telemetry>/.test(m.content || ''))) {
         await response.body?.cancel().catch(()=>{});
-        throw new Error(`Ollama (${response.status}): request rejected; response details withheld for workspace telemetry privacy`);
+        throw new HttpStatusError(response.status,`Ollama (${response.status}): request rejected; response details withheld for workspace telemetry privacy`);
       }
-      const detail = await readText(response, 65536);
-      let message = detail; try { message = JSON.parse(detail).error || detail; } catch {}
-      throw new Error(`Ollama (${response.status}): ${message.slice(0, 2000) || response.statusText}`);
+      const detail = await errorDetail(response, spoken(body), headers.Authorization ? [headers.Authorization.slice(7)] : []);
+      throw new HttpStatusError(response.status, `Ollama (${response.status}): ${detail || 'the request was refused without a usable reason'}`);
     }
     return response;
   },{signal,label:'Ollama'});
@@ -151,7 +153,7 @@ export async function ollamaJson(host: string, path: string, body?: unknown, sig
   const timeout = AbortSignal.timeout(timeoutMs);
   const response = await request(host, path, body, signal ? AbortSignal.any([signal, timeout]) : timeout);
   const value = JSON.parse(await readText(response, 4 * 1024 * 1024));
-  if (value?.error) throw new Error(String(value.error));
+  if (value?.error) throw new Error('Ollama: ' + (errorText(value.error, spoken(body)) || 'the request failed without a usable reason'));
   return value;
 }
 
@@ -631,7 +633,7 @@ export class OllamaAdapter extends ManagedConversationAdapter {
         if (!line.trim()) return;
         if (done) throw new Error('Ollama sent data after the final response');
         const value = JSON.parse(line);
-        if (value.error) throw new Error(messages.some(m=>/^<(?:pal|cere)_telemetry>/.test(m.content || '')) ? 'Ollama stream failed; response details withheld for workspace telemetry privacy' : String(value.error));
+        if (value.error) throw new Error(messages.some(m=>/^<(?:pal|cere)_telemetry>/.test(m.content || '')) ? 'Ollama stream failed; response details withheld for workspace telemetry privacy' : 'Ollama: ' + (errorText(value.error, spoken(payload)) || 'the reply failed without a usable reason'));
         const message = value.message;
         if (message?.content) {
           if (typeof message.content !== 'string') throw new Error('Invalid Ollama response content');

@@ -22,7 +22,7 @@ const schema = 4;
 const callable = new Set<SymbolKind>(['function', 'method', 'class', 'component', 'signal', 'constant', 'type', 'enum']);
 /** Methods of the languages' own collections, streams and promises. */
 const everyday = new Set('add all append apply at bind call catch clear clone close concat connect contains data delete destroy emit end entries every exec fill filter finally find findIndex first flat flatMap forEach from get has includes indexOf insert isEmpty items join key keys last length list log map match next of off on once open pop prepare push read reduce remove replace reset resolve reverse run set setProperty shift size slice some sort splice split start stop test text then toString trim update value values write'.split(' '));
-export const isTestPath = (path: string) => /(^|\/)(tests?|__tests__|spec|specs|androidTest|benchmarks?)\//i.test(path) || /[._-](test|spec)\.[^/]+$/i.test(path) || /(^|\/)test_[^/]+$/i.test(path);
+export const isTestPath = (path: string) => /(^|\/)(tests?|__tests__|spec|specs|androidTest|gametest|testFixtures|benchmarks?)\//i.test(path) || /[._-](test|spec)\.[^/]+$/i.test(path) || /(^|\/)test_[^/]+$/i.test(path);
 
 /** The words in a name: runWithRetry and run_with_retry are the same three. */
 export const nameWords = (name: string) => name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -146,6 +146,11 @@ export class CodeIndex {
     const join = (base: string, rel: string) => { const parts = base ? base.split('/') : []; for (const part of rel.split('/')) { if (part === '' || part === '.') continue; if (part === '..') { if (!parts.length) return undefined; parts.pop(); } else parts.push(part); } return parts.join('/'); };
     if (module.startsWith('<')) return undefined;
     if (/\.(?:h|hh|hpp|hxx|c|cc|cpp|cxx)$/i.test(module)) { const near = join(folder, module); if (near && has(near)) return near; const ends = [...files.keys()].filter(path => path === module || path.endsWith('/' + module)); return ends.length === 1 ? ends[0] : undefined; }
+    if (/\.(?:java|kt)$/.test(from)) {
+      // A Java or Kotlin import names a class, which lives in a file of that name below its package's folder.
+      for (let name = module; name.includes('.'); name = name.slice(0, name.lastIndexOf('.'))) { const place = name.replaceAll('.', '/'), ends = ['.java', '.kt'].flatMap(end => [...files.keys()].filter(path => path === place + end || path.endsWith('/' + place + end))); if (ends.length === 1) return ends[0]; if (ends.length) return undefined; }
+      return undefined;
+    }
     if (!module.startsWith('.') && !/\.(?:js|mjs|qml)$/.test(module)) return undefined;
     const base = join(folder, module); if (base === undefined) return undefined;
     for (const path of [base, ...['.ts', '.tsx', '.mts', '.js', '.mjs', '.cjs', '.jsx'].map(end => base + end), base.replace(/\.(m|c)?js$/, '.$1ts'), base.replace(/\.jsx?$/, '.tsx'), base + '/index.ts', base + '/index.js']) if (has(path)) return path;
@@ -161,7 +166,8 @@ export class CodeIndex {
   private judge(call: { path: string; name: string; receiver: string; how: CodeCall['how']; container: string }, target: IndexedSymbol, rivals: number, taken: Map<string, Map<string, { path: string; imported: string }[]>>): Certainty | undefined {
     const here = call.path === target.path, imported = taken.get(call.path), from = (local: string) => imported?.get(local)?.find(item => item.path === target.path);
     const spoken = languageOf(call.path);
-    if (spoken !== target.language) return spoken === 'qml' && target.language === 'typescript' && !target.container && call.receiver && from(call.receiver)?.imported === '*' ? 'certain' : undefined;
+    const jvm = (language: string | undefined) => language === 'java' || language === 'kotlin';
+    if (spoken !== target.language && !(jvm(spoken) && jvm(target.language))) return spoken === 'qml' && target.language === 'typescript' && !target.container && call.receiver && from(call.receiver)?.imported === '*' ? 'certain' : undefined;
     // A method's name that the language itself uses everywhere says nothing about whose method it is.
     const alone: Certainty | undefined = everyday.has(call.name) ? undefined : rivals <= 1 ? 'possible' : 'ambiguous';
     if (target.language === 'typescript') {

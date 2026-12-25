@@ -4,7 +4,8 @@
  * anything outside those folders is ever written. Records merge while the same work goes on, expire by themselves, leave
  * at once with a folder that is no longer approved, and can be erased at any time.
  */
-import { isAbsolute, relative } from 'node:path';
+import { relative } from 'node:path';
+import { isInside } from './paths.ts';
 import { randomUUID } from 'node:crypto';
 import type { Core } from './core.ts';
 import type { LiveObservation } from './graph-memory/adapters/contracts.ts';
@@ -38,7 +39,7 @@ export class WorkspaceHistory {
   }
   private place(path: unknown): { project: string; item: string } | undefined {
     if (typeof path !== 'string') return undefined;
-    const root = this.roots.filter(root => { const delta = relative(root, path); return delta === '' || (!delta.startsWith('..') && !isAbsolute(delta)); }).sort((a, b) => b.length - a.length)[0];
+    const root = this.roots.filter(root => isInside(root, path)).sort((a, b) => b.length - a.length)[0];
     if (!root) return undefined;
     const item = relative(root, path); return skipped.test(item) ? undefined : { project: root, item };
   }
@@ -92,10 +93,10 @@ export class WorkspaceHistory {
   }
   /** For an assistant: this conversation's project only, most recent first, as counts and times. */
   forProject(cwd: string, days: number) {
-    const root = this.roots.filter(root => { const delta = relative(root, cwd); return delta === '' || (!delta.startsWith('..') && !isAbsolute(delta)); }).sort((a, b) => b.length - a.length)[0];
+    const root = this.roots.filter(root => isInside(root, cwd)).sort((a, b) => b.length - a.length)[0];
     if (!root) return undefined;
     const inside = relative(root, cwd), rows = this.list({ project: root, from: this.now() - days * 86400_000, limit: historyLimits.page }).items.filter(row => !inside || row.item === inside || row.item.startsWith(inside + '/'));
     return rows.map(row => ({ kind: row.kind, item: row.item || '.', from: new Date(row.started).toISOString(), to: new Date(row.at).toISOString(), ...(row.count ? { count: row.count } : {}), ...(row.seconds ? { minutes: Math.max(1, Math.round(row.seconds / 60)) } : {}), ...(row.failed ? { failed: row.failed } : {}) }));
   }
-  covers(cwd: string) { return this.enabled && this.roots.some(root => { const delta = relative(root, cwd); return delta === '' || (!delta.startsWith('..') && !isAbsolute(delta)); }); }
+  covers(cwd: string) { return this.enabled && this.roots.some(root => isInside(root, cwd)); }
 }

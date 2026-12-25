@@ -11,12 +11,11 @@
  * programs, text conversion and pagers turned off.
  */
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
 import { privateDir } from '../paths.ts';
-import { terminateProcessGroup } from '../process-group.ts';
+import { commandEnvironment, credentialValues, runHostProgram } from './host.ts';
 import type { Workbench } from '../workbench.ts';
 import type { ArtifactRef } from '../tools/contracts.ts';
 import { recipes, helperDigest, recipeFile } from './recipes.ts';
@@ -26,7 +25,7 @@ import { strictest } from '../tools/contracts.ts';
 import { safeName } from '../artifacts/store.ts';
 import { isolation, pythonRuntime, sandboxed } from './runner.ts';
 import type { WorkspaceRoot } from '../workspace/roots.ts';
-import { rootArgs, run as fs } from '../workspace/fsclient.ts';
+import { compareLooks, lookAt, lookLimits } from '../workspace/look.ts';
 
 export const labLimits = { codeBytes: 64 * 1024, inputs: 8, argv: 64, argBytes: 4096, commandWallMs: 30 * 60_000, gitOutput: 64 * 1024 };
 export type ExecutionGrant = { id: string; sessionId: string; expires: number; maxRuns: number; usedRuns: number };
@@ -258,7 +257,7 @@ export class Execution {
     const status = await isolation();
     if (!status.available) throw Object.assign(new Error(status.problem || 'Command runs are unavailable'), { code: 'isolation_unavailable' });
     const timeout = Math.min(Math.max(5, p.timeoutSeconds || 300), labLimits.commandWallMs / 1000) * 1000;
-    const before = await this.manifest(root);
+    const before = await lookAt(this.workbench.roots.handle(root));
     if (this.core.closed) throw new Error('PAL is closing');
     let operation = this.workbench.operations.create({ sessionId, ...(p.turnId ? { turnId: p.turnId } : {}), kind: 'command.run', origin: p.origin, label: 'Command: ' + (p.argv as string[]).join(' ').slice(0, 100),
       payloadDigest: createHash('sha256').update(JSON.stringify([root.id, p.argv, p.network])).digest('hex'), witness: { root: root.id, revision: root.revision, network: !!p.network }, inputs: [],
@@ -271,15 +270,19 @@ export class Execution {
       let live = '', last = 0;
       const result = await sandboxed({ argv: p.argv as string[], binds: [{ source: root.path, target: root.path, writable: true }], cwd: root.path + (p.cwd ? '/' + p.cwd : ''), network: !!p.network, collectOutput: false, limits: { wallMs: timeout }, signal,
         onOutput: (_stream, text) => { live = (live + text).slice(-8000); if (Date.now() - last > 500) { last = Date.now(); this.workbench.operations.update(operation.id, { details: { ...operation.details, stdout: live } }); } } });
-      const after = await this.manifest(root);
-      const changed = [...new Set([...before.keys(), ...after.keys()])].filter(path => before.get(path) !== after.get(path)).slice(0, 200);
+      const compared = compareLooks(before, await lookAt(this.workbench.roots.handle(root))), listed = compared.changes.slice(0, lookLimits.listed), omitted = compared.changes.length - listed.length;
+      const count = (kind: string) => compared.changes.filter(change => change.kind === kind).length;
       const current = this.workbench.operations.get(operation.id);
       const finished = this.workbench.operations.transition(operation.id, result.cancelled ? (current.state === 'cancel_requested' ? 'cancelled' : 'interrupted') : result.timedOut || result.exitCode !== 0 ? 'failed' : 'completed', {
         ...(result.timedOut ? { error: { code: 'timeout', message: 'Stopped at the time limit' } } : result.exitCode !== 0 && !result.cancelled ? { error: { code: 'process_exit', message: 'Command ended with ' + (result.signal || 'status ' + result.exitCode) } } : {}),
         details: { ...current.details, exitCode: result.exitCode, durationMs: result.durationMs, stdout: result.stdout, stderr: result.stderr, truncated: result.truncated,
-          changedFiles: changed, changeNote: before.size >= 5000 ? 'Only the first 5,000 files were compared; other changes may not be listed.' : 'Changes are observed by size and modification time inside this folder only; this is not a complete system audit.' } });
+          changedFiles: listed.map(change => change.path), changeCoverage: compared.coverage, changeCounts: { created: count('created'), modified: count('modified'), deleted: count('deleted') }, ...(omitted ? { changesOmitted: omitted } : {}),
+          ...(listed.some(change => !change.verified) ? { changesUnverified: listed.filter(change => !change.verified).map(change => change.path) } : {}), changeNote: compared.note } });
       try { this.core.workflows.observeAction(sessionId, 'command.run', { argv: p.argv, root: root.name }, { exitCode: result.exitCode ?? -1, durationMs: result.durationMs }); } catch { /* none */ }
-      for (const path of changed) this.core.workflows.observeEdit(join(root.path, path), Date.now(), 'workspace');
+      // An edit makes an earlier check out of date. What only may have changed does so too, and is said as that.
+      const at = Date.now();
+      for (const change of [...compared.changes].sort((a, b) => Number(b.verified) - Number(a.verified))) this.core.workflows.observeEdit(join(root.path, change.path), at, change.verified ? 'workspace' : 'unverified');
+      if (compared.coverage === 'none') this.core.workflows.observeEdit(join(root.path, 'unknown'), at, 'unverified');
       this.card(operation.id);
       return finished;
     } catch (error: any) {
@@ -296,7 +299,7 @@ export class Execution {
    */
   hostCommand(...args: Parameters<Execution['hostInner']>) { return this.workbench.track(this.hostInner(...args)); }
   private async hostInner(sessionId: string, root: WorkspaceRoot, p: { program: { kind: 'shell'; shell: 'bash' | 'sh' | 'fish' | 'zsh'; command: string } | { kind: 'argv'; argv: string[] };
-    cwd?: string; timeoutSeconds?: number; origin: 'model' | 'user'; turnId?: string; signal?: AbortSignal }) {
+    cwd?: string; environment?: string[]; timeoutSeconds?: number; origin: 'model' | 'user'; turnId?: string; signal?: AbortSignal }) {
     const shells: Record<string, string[]> = { bash: ['/usr/bin/bash', '/bin/bash'], sh: ['/usr/bin/sh', '/bin/sh'], fish: ['/usr/bin/fish', '/bin/fish'], zsh: ['/usr/bin/zsh', '/bin/zsh'] };
     let argv: string[];
     if (p.program.kind === 'shell') {
@@ -313,47 +316,24 @@ export class Execution {
     if (this.core.closed) throw new Error('PAL is closing');
     let operation = this.workbench.operations.create({ sessionId, ...(p.turnId ? { turnId: p.turnId } : {}), kind: 'command.host', origin: p.origin, label: 'Host: ' + label,
       payloadDigest: createHash('sha256').update(JSON.stringify([root.id, argv, p.cwd || ''])).digest('hex'), witness: { root: root.id, revision: root.revision, execution: 'desktop-account' }, inputs: [],
-      details: { program: p.program, cwd, root: root.name, execution: 'desktop-account', timeoutSeconds: timeout / 1000 } });
+      details: { program: p.program, cwd, root: root.name, execution: 'desktop-account', timeoutSeconds: timeout / 1000, ...(p.environment?.length ? { environment: p.environment } : {}) } });
     const controller = new AbortController(); this.workbench.runControllers.set(operation.id, controller);
     const signal = p.signal ? AbortSignal.any([p.signal, controller.signal]) : controller.signal;
     const removeJob = this.core.jobs.add('codelab', operation.label, () => controller.abort(new Error('Cancelled')));
-    const limit = 256 * 1024, started = Date.now();
+    const started = Date.now();
     try {
       operation = this.workbench.operations.transition(operation.id, 'queued'); operation = this.workbench.operations.transition(operation.id, 'running'); this.card(operation.id);
-      const env: Record<string, string> = { ...process.env as Record<string, string>, PAL_HOST_COMMAND: '1' };
-      for (const key of Object.keys(env)) if (/^(?:PAL|CERE)_.*(TOKEN|SECRET|KEY)/.test(key)) delete env[key];
-      const result = await new Promise<{ exitCode: number | null; signal: string | null; stdout: string; stderr: string; truncated: boolean; timedOut: boolean; cancelled: boolean; survivors: number }>((resolve, reject) => {
-        let stdout = '', stderr = '', truncated = false, timedOut = false, cancelled = false, last = 0;
-        signal.throwIfAborted();
-        const child = spawn(argv[0], argv.slice(1), { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-        let stopping: Promise<boolean> | undefined;
-        const stopGroup = (why: 'timeout' | 'cancel') => {
-          if (stopping) return;
-          if (why === 'timeout') timedOut = true; else cancelled = true;
-          stopping = terminateProcessGroup(child.pid).then(() => true, () => false);
-        };
-        const timer = setTimeout(() => stopGroup('timeout'), timeout); timer.unref();
-        const abort = () => stopGroup('cancel'); signal.addEventListener('abort', abort, { once: true });
-        const take = (current: string, chunk: Buffer) => { if (current.length >= limit) { truncated = true; return current; } const next = current + chunk.toString('utf8'); if (next.length > limit) truncated = true; return next.slice(0, limit); };
-        child.stdout!.on('data', (chunk: Buffer) => { stdout = take(stdout, chunk); if (Date.now() - last > 500) { last = Date.now(); this.workbench.operations.update(operation.id, { details: { ...operation.details, stdout: stdout.slice(-8000) } }); } });
-        child.stderr!.on('data', (chunk: Buffer) => { stderr = take(stderr, chunk); });
-        child.on('error', error => { clearTimeout(timer); signal.removeEventListener('abort', abort); reject(Object.assign(new Error(`Could not start ${argv[0]}: ${error.message}`), { code: (error as any).code === 'ENOENT' ? 'not_found' : 'failed' })); });
-        child.on('close', async (code, killed) => {
-          clearTimeout(timer); signal.removeEventListener('abort', abort);
-          let survivors = 0;
-          if (stopping) survivors = await stopping ? 0 : 1;
-          else if (child.pid) {
-            try { process.kill(-child.pid, 0); survivors = 1; } catch {}
-          }
-          resolve({ exitCode: code, signal: killed, stdout, stderr, truncated, timedOut, cancelled, survivors });
-        });
-      });
-      const current = this.workbench.operations.get(operation.id);
-      const state = result.cancelled ? (current.state === 'cancel_requested' ? 'cancelled' : 'interrupted') : result.timedOut || result.exitCode !== 0 ? 'failed' : 'completed';
+      const secrets = credentialValues(this.core.credentials.values()); let last = 0;
+      const result = await runHostProgram({ argv, cwd, env: commandEnvironment(p.environment), timeoutMs: timeout, signal, secrets,
+        onOutput: stdout => { if (Date.now() - last > 500) { last = Date.now(); this.workbench.operations.update(operation.id, { details: { ...operation.details, stdout: stdout.slice(-8000) } }); } } });
+      const current = this.workbench.operations.get(operation.id), certain = result.settled === 'ended';
+      // A leader that ended well says nothing about programs it left running, and an unconfirmed stop is not a stop.
+      const state = !certain ? 'unknown' : result.cancelled ? (current.state === 'cancel_requested' ? 'cancelled' : 'interrupted') : result.timedOut || result.exitCode !== 0 ? 'failed' : 'completed';
+      const left = result.settled === 'running' ? `The command ended with ${result.signal || 'status ' + result.exitCode}, but programs it started are still running${result.outputOpen ? ' and still hold its output' : ''}. Its result is not final.` : 'PAL stopped the command but could not confirm that all of its programs ended.';
       const finished = this.workbench.operations.transition(operation.id, state, {
-        ...(result.timedOut ? { error: { code: 'timeout', message: 'Stopped at the time limit' } } : result.exitCode !== 0 && !result.cancelled ? { error: { code: 'process_exit', message: 'Command ended with ' + (result.signal || 'status ' + result.exitCode) } } : {}),
-        ...(result.survivors ? { cancellation: { requested: Date.now(), confirmed: false, note: 'Some processes of this command were still running after it ended.' } } : {}),
-        details: { ...current.details, exitCode: result.exitCode, signal: result.signal, durationMs: Date.now() - started, stdout: result.stdout, stderr: result.stderr, truncated: result.truncated, survivors: result.survivors } });
+        ...(!certain ? { error: { code: result.settled === 'running' ? 'still_running' : 'stop_unconfirmed', message: left } } : result.timedOut ? { error: { code: 'timeout', message: 'Stopped at the time limit' } } : result.exitCode !== 0 && !result.cancelled ? { error: { code: 'process_exit', message: 'Command ended with ' + (result.signal || 'status ' + result.exitCode) } } : {}),
+        ...(!certain ? { cancellation: { requested: Date.now(), confirmed: false, note: left } } : {}),
+        details: { ...current.details, exitCode: result.exitCode, signal: result.signal, durationMs: Date.now() - started, stdout: result.stdout, stderr: result.stderr, truncated: result.truncated, survivors: certain ? 0 : 1 } });
       try { this.core.workflows.observeAction(sessionId, 'command.host', { command: label, root: root.name }, { exitCode: result.exitCode ?? -1, durationMs: Date.now() - started }); } catch { /* none */ }
       this.card(operation.id);
       return finished;
@@ -363,21 +343,30 @@ export class Execution {
       this.card(operation.id); throw error;
     } finally { removeJob(); this.workbench.runControllers.delete(operation.id); }
   }
-  private async manifest(root: WorkspaceRoot) {
-    const map = new Map<string, string>();
-    try {
-      const value = await fs(['walk', ...rootArgs(this.workbench.roots.handle(root)), '.', '--hidden', '--limit', '5000', '--max-entries', '5000', '--max-depth', '12', '--deadline-ms', '5000', '--exclude', '.git', '--exclude', 'node_modules']);
-      for (const entry of value.entries) if (!entry.invalidName && entry.type === 'file') map.set(entry.path, `${entry.size}:${entry.mtimeMs}`);
-    } catch { /* unobservable */ }
-    return map;
-  }
   /** Read-only Git with every program hook disabled; the folder is mounted read-only for the run. */
-  async git(root: WorkspaceRoot, args: string[], signal: AbortSignal) {
+  async git(root: Pick<WorkspaceRoot, 'path'>, args: string[], signal: AbortSignal, displayBytes: number = labLimits.gitOutput) {
     const status = await isolation();
     if (!status.available) throw Object.assign(new Error(status.problem || 'Git tools are unavailable'), { code: 'isolation_unavailable' });
+    const shared = await worktreeMetadata(root.path);
     const result = await sandboxed({ argv: ['/usr/bin/git', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'diff.external=', '-c', 'core.pager=cat', '-c', 'safe.directory=*', '-c', 'protocol.allow=never', '-C', root.path, ...args],
-      binds: [{ source: root.path, target: root.path }], cwd: root.path, env: { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' }, collectOutput: false, limits: { wallMs: 20_000, displayBytes: labLimits.gitOutput }, signal });
+      binds: [...shared.map(path => ({ source: path, target: path })), { source: root.path, target: root.path }], cwd: root.path, env: { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1' }, collectOutput: false, limits: { wallMs: 20_000, displayBytes }, signal });
+    if (result.cancelled) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
     if (result.exitCode !== 0) throw new Error((result.stderr || 'git failed').trim().split('\n').slice(-2).join(' ').slice(0, 300));
     return { output: result.stdout, truncated: result.truncated };
   }
+}
+/**
+ * A linked worktree keeps its metadata in the main checkout. That folder is shown to Git, read-only, only when both
+ * sides name each other, so a crafted `.git` file cannot bring another repository into view.
+ */
+async function worktreeMetadata(path: string): Promise<string[]> {
+  const marker = join(path, '.git'), info = await lstat(marker).catch(() => null);
+  if (!info?.isFile() || info.size > 8192) return [];
+  try {
+    const text = await readFile(marker, 'utf8'), named = /^gitdir: (.+)\n?$/.exec(text)?.[1]; if (!named) return [];
+    const folder = await realpath(resolve(path, named)), small = async (name: string) => { const file = join(folder, name); if ((await stat(file)).size > 8192) throw new Error('unexpected'); return (await readFile(file, 'utf8')).replace(/\n$/, ''); };
+    if (await realpath(resolve(folder, await small('gitdir'))) !== await realpath(marker)) return [];
+    const common = await realpath(resolve(folder, await small('commondir')));
+    return basename(common) === '.git' && folder.startsWith(common + '/worktrees/') ? [common] : [];
+  } catch { return []; }
 }

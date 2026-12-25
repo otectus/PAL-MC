@@ -42,7 +42,7 @@ async function fixture(t:any){
 }
 async function restore(){
   const backup=await request('recovery.backup',{},20000),review=await request('recovery.preview',{directory:backup.directory},20000);
-  assert.match(review.kept,/API keys, paired phones/);
+  assert.match(review.kept,/API keys.*paired phones/);
   return request('recovery.activate',{id:review.id,digest:review.digest},20000);
 }
 

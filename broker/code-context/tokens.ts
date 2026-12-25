@@ -4,7 +4,7 @@
  * decide it leaves as plain punctuation, and the adapters say how sure they are.
  */
 export type Token = { kind: 'id' | 'string' | 'number' | 'punct' | 'regex' | 'directive'; text: string; line: number; start: number; end: number; /** The comment that ends right before this token. */ doc?: string };
-export type Dialect = 'script' | 'cpp' | 'qml';
+export type Dialect = 'script' | 'cpp' | 'qml' | 'jvm';
 
 const idStart = /[\p{ID_Start}$_#]/u, idPart = /[\p{ID_Continue}$‌‍]/u;
 const asciiStart = (c: number) => c >= 97 && c <= 122 || c >= 65 && c <= 90 || c === 95 || c === 36;
@@ -62,6 +62,8 @@ export function tokenize(text: string, dialect: Dialect): Token[] {
         const raw = /^(?:u8|[uUL])?R"([^\s()\\]{0,16})\(/.exec(text.slice(at, at + 24));
         if (raw) { const start = at, startLine = line, end = text.indexOf(')' + raw[1] + '"', at); at = end < 0 ? length : end + raw[1].length + 2; count(start, at); push('string', start, startLine); continue; }
       }
+      // A Java text block or a Kotlin raw string runs over lines until its three quotes.
+      if (dialect === 'jvm' && text.startsWith('"""', at)) { const start = at, startLine = line, end = text.indexOf('"""', at + 3); at = end < 0 ? length : end + 3; while (text[at] === '"') at++; count(start, at); push('string', start, startLine); continue; }
       if (c === '"' || c === "'") {
         const start = at, startLine = line; at++;
         // An apostrophe in a C++ number separates digits; elsewhere a quote ends at its pair or at the end of the line.
@@ -69,6 +71,7 @@ export function tokenize(text: string, dialect: Dialect): Token[] {
         if (text[at] === c) at++;
         push('string', start, startLine); continue;
       }
+      if (c === '`' && dialect === 'jvm') { const start = at, end = text.indexOf('`', at + 1); at = end < 0 ? length : end + 1; push('id', start, line); continue; }
       if (c === '`' && dialect !== 'cpp') { template(); continue; }
       if (code >= 48 && code <= 57) { const start = at; while (at < length && (asciiPart(text.charCodeAt(at)) || text[at] === '.' && /\d/.test(text[at + 1] || '') || dialect === 'cpp' && text[at] === "'" && /\d/.test(text[at + 1] || ''))) at++; push('number', start, line); continue; }
       if (asciiStart(code) || (code > 127 || c === '#') && idStart.test(c)) {
@@ -76,7 +79,7 @@ export function tokenize(text: string, dialect: Dialect): Token[] {
         while (at < length && (asciiPart(text.charCodeAt(at)) || text.charCodeAt(at) > 127 && idPart.test(text[at]))) at++;
         push('id', start, line); continue;
       }
-      if (c === '/' && dialect !== 'cpp') {
+      if (c === '/' && dialect !== 'cpp' && dialect !== 'jvm') {
         const last = tokens.at(-1);
         if (!last || last.kind === 'punct' && ![')', ']', '}', '++', '--'].includes(last.text) || last.kind === 'id' && beforeRegex.has(last.text)) {
           const start = at; let inside = false, ended = false; at++;

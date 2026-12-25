@@ -84,7 +84,7 @@ export function checklist(required: RequiredCheck[], observed: Observed[], attem
     if (!run) return { scriptId: check.scriptId, label, status: 'not-run' as const };
     const base = { scriptId: check.scriptId, label, at: run.observedAt, ...(run.exitCode !== undefined ? { exitCode: run.exitCode } : {}), ...(run.durationMs !== undefined ? { durationMs: run.durationMs } : {}) };
     if (digestOf((run.args as any)?.definition) !== script.definitionDigest) return { ...base, status: 'stale' as const, reason: 'the check changed since it ran' };
-    if (run.exitCode === 0 && editedAfter(edits, run.observedAt)) return { ...base, status: 'stale' as const, reason: 'files changed after this check' };
+    if (run.exitCode === 0 && editedAfter(edits, run.observedAt)) return { ...base, status: 'stale' as const, reason: edits.last?.source === 'unverified' ? 'files may have changed after this check' : 'files changed after this check' };
     return { ...base, status: run.exitCode === 0 ? 'passed' as const : 'failed' as const };
   });
   const gate: Gate = !rows.length ? 'none' : rows.every(row => row.status === 'passed') ? 'passed' : rows.some(row => row.status === 'failed') ? 'failed' : 'incomplete';

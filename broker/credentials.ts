@@ -5,9 +5,11 @@ import { privateDir } from './paths.ts';
 import { apiProviders, type ApiProvider } from './provider-catalog.ts';
 
 export const serviceCredentialIds = ['elevenlabs', 'voyage', 'jev', 'azure_speech', 'google_search','ollama_cloud','xai_management'] as const;
-export type CredentialProvider = ApiProvider | typeof serviceCredentialIds[number];
-const credentialProviders:CredentialProvider[]=[...apiProviders,...serviceCredentialIds];
-const environment: Record<CredentialProvider, string[]> = { xai_management:['XAI_MANAGEMENT_API_KEY'],ollama_cloud:['OLLAMA_API_KEY'],elevenlabs:['ELEVENLABS_API_KEY'], openai: ['OPENAI_API_KEY'], anthropic: ['ANTHROPIC_API_KEY'], google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], azure_openai: ['AZURE_OPENAI_API_KEY'], deepseek: ['DEEPSEEK_API_KEY'], mistral: ['MISTRAL_API_KEY'], xai: ['XAI_API_KEY'], perplexity: ['PERPLEXITY_API_KEY', 'PPLX_API_KEY'], openrouter: ['OPENROUTER_API_KEY'], huggingface: ['HF_TOKEN'], litellm: ['LITELLM_API_KEY'], forge: ['FORGE_API_KEY'], edenai: ['EDENAI_API_KEY'], voyage: ['VOYAGE_API_KEY'], jev: ['TYPESAFE_API_KEY'], azure_speech: ['AZURE_SPEECH_KEY'], google_search: ['GOOGLE_SEARCH_API_KEY'], compatible: [] };
+/** Keys for reading and publishing mod releases. They are saved at this computer only, never from a phone. */
+export const releaseCredentialIds = ['modrinth_publish','curseforge_catalog','curseforge_publish','github_publish'] as const;
+export type CredentialProvider = ApiProvider | typeof serviceCredentialIds[number] | typeof releaseCredentialIds[number];
+const credentialProviders:CredentialProvider[]=[...apiProviders,...serviceCredentialIds,...releaseCredentialIds];
+const environment: Record<CredentialProvider, string[]> = { /* Keys that can publish are only ever the ones saved for that. */ modrinth_publish:[],curseforge_catalog:[],curseforge_publish:[],github_publish:[],xai_management:['XAI_MANAGEMENT_API_KEY'],ollama_cloud:['OLLAMA_API_KEY'],elevenlabs:['ELEVENLABS_API_KEY'], openai: ['OPENAI_API_KEY'], anthropic: ['ANTHROPIC_API_KEY'], google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], azure_openai: ['AZURE_OPENAI_API_KEY'], deepseek: ['DEEPSEEK_API_KEY'], mistral: ['MISTRAL_API_KEY'], xai: ['XAI_API_KEY'], perplexity: ['PERPLEXITY_API_KEY', 'PPLX_API_KEY'], openrouter: ['OPENROUTER_API_KEY'], huggingface: ['HF_TOKEN'], litellm: ['LITELLM_API_KEY'], forge: ['FORGE_API_KEY'], edenai: ['EDENAI_API_KEY'], voyage: ['VOYAGE_API_KEY'], jev: ['TYPESAFE_API_KEY'], azure_speech: ['AZURE_SPEECH_KEY'], google_search: ['GOOGLE_SEARCH_API_KEY'], compatible: [] };
 type CredentialReference = { provider: CredentialProvider; key: string; origin?: string; revision: string };
 export type CredentialReferenceImport = { provider: CredentialProvider; key: string; origin?: string; credentialRef: string };
 type SavedCredentials = Partial<Record<CredentialProvider, string>> & {
@@ -52,6 +54,10 @@ export class ProviderCredentials {
     const bound = saved.origins?.[provider];
     if (bound !== undefined && bound !== origin) return '';
     return saved[provider] || environment[provider].map(name => process.env[name]?.trim()).find(Boolean) || '';
+  }
+  /** Every saved key, for removing them from program output. Never sent anywhere. */
+  values(): string[] {
+    try { const saved = this.saved(); return [...credentialProviders.flatMap(p => saved[p] || []), ...Object.values(saved.references || {}).map(entry => entry.key)].filter(Boolean); } catch { return []; }
   }
   private environmentRevision(provider:CredentialProvider) {
     const value=environment[provider].map(name=>process.env[name]?.trim()).find(Boolean);

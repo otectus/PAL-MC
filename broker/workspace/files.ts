@@ -9,8 +9,9 @@
 import { spawn } from 'node:child_process';
 import { workspaceLimits } from '../tools/contracts.ts';
 import { b64, rootArgs, run, WorkspaceError, type HelperStat, type RootHandle } from './fsclient.ts';
-import { baseName, credentialName, credentialPatterns, excludedDirectories, excludedInside, hiddenPath, loadPalIgnore } from './policy.ts';
+import { baseName, credentialName, credentialPatterns, excludedDirectories, excludedInside, hiddenPath, palIgnore } from './policy.ts';
 import type { WorkspaceRoot } from './roots.ts';
+import { ignoreFrom } from '../ignore-rules.ts';
 
 const vcsDirectories = ['.git', '.hg', '.svn', '.jj'];
 /** Version-control internals can hold credentials (remote URLs with tokens); they are never read for a model. */
@@ -50,6 +51,8 @@ export async function list(root: WorkspaceRoot, rel: string, p: { cursor?: unkno
     if (privateHere.includes(path)) return [];
     return [describe(entry, path)];
   });
+  // A listing is what the folder holds, so what searches and checks leave out is marked rather than missing.
+  const tree = ignoreFrom(root.path); for (const entry of entries) if (!entry.excluded && await tree.hides(entry.path, entry.type === 'directory')) entry.excluded = true;
   return { path: rel, entries, total: value.total, hiddenSkipped: value.hidden, ...(unreadableNames ? { unreadableNames } : {}), ...(value.next ? { nextCursor: value.next } : {}) };
 }
 
@@ -63,16 +66,17 @@ const globFor = (pattern: string) => /[*?[]/.test(pattern) ? pattern : `*${patte
 export async function find(root: WorkspaceRoot, rel: string, pattern: string, p: { cursor?: unknown; limit?: number } = {}, signal?: AbortSignal) {
   if (!pattern || pattern.length > 200 || /[\x00-\x1f/]/.test(pattern)) throw new WorkspaceError('invalid-pattern', 'Use a filename pattern of 1–200 characters without slashes');
   const cursor = cursorOf(p.cursor), limit = Math.min(p.limit || 100, 200);
-  const ignored = loadPalIgnore(root.path);
+  const ignored = await palIgnore(root.path);
   const allExcludedDirs = [...new Set([...excludedDirectories, ...ignored.dirs])];
   const allExcludedPaths = [...new Set([...excludedInside(root.path), ...ignored.paths])];
-  const allDenied = [...new Set([...credentialPatterns, ...ignored.globs.filter(g => !g.includes('/'))])];
+  const allDenied = [...new Set([...credentialPatterns, ...ignored.names])];
   const value = await run(['walk', ...rootArgs(handle(root)), rel || '.', '--glob', b64(globFor(pattern)), '--icase', '--limit', String(limit),
     '--max-entries', String(workspaceLimits.searchCandidates), '--max-depth', String(workspaceLimits.searchDepth), '--deadline-ms', String(workspaceLimits.searchMs),
     ...(root.policy.hidden ? ['--hidden'] : []), ...allExcludedDirs.flatMap(name => ['--exclude', name]), ...allDenied.flatMap(item => ['--deny', item]),
     ...allExcludedPaths.flatMap(location => ['--exclude-path', b64(location)]), ...(cursor ? ['--after', cursor] : [])], { signal, timeoutMs: workspaceLimits.searchMs + 5000 });
-  const matches = value.entries.flatMap((entry: any) => { const path = decodePath(entry, 'path'); return path === null ? [] : [describe(entry, rel ? rel + '/' + path : path)]; });
-  return { matches, visited: value.visited, complete: !value.stopped, ...(value.stopped ? { stoppedBecause: stopReason(value.stopped) } : {}), ...(value.next ? { nextCursor: value.next } : {}) };
+  const matches: EntryInfo[] = [];
+  for (const entry of value.entries) { const name = decodePath(entry, 'path'), path = rel && name !== null ? rel + '/' + name : name; if (path !== null && !await ignored.hides(path, entry.type === 'directory')) matches.push(describe(entry, path)); }
+  return { matches, visited: value.visited, complete: !value.stopped && !value.unreadable, ...(value.stopped ? { stoppedBecause: stopReason(value.stopped) } : {}), ...(value.unreadable ? { unreadableFolders: value.unreadable } : {}), ...(value.next ? { nextCursor: value.next } : {}) };
 }
 const stopReason = (code: string) => ({ deadline: 'the 10-second search time limit', entries: `the ${workspaceLimits.searchCandidates.toLocaleString('en-US')}-entry traversal limit`, depth: `the folder depth limit of ${workspaceLimits.searchDepth}`, matches: 'the match limit for one page', limit: 'the page size' } as Record<string, string>)[code] || code;
 
@@ -81,19 +85,20 @@ export async function search(root: WorkspaceRoot, rel: string, query: string, p:
   if (typeof query !== 'string' || !query || query.length > 1000 || query.includes('\0')) throw new WorkspaceError('invalid-query', 'Search for 1–1,000 characters');
   const limit = Math.min(p.limit || workspaceLimits.searchPage, workspaceLimits.searchPageMax), cursor = cursorOf(p.cursor);
   if (p.mode === 'regex') return regexSearch(root, rel, query, limit, p.caseSensitive === true, signal);
-  const ignored = loadPalIgnore(root.path);
+  const ignored = await palIgnore(root.path);
   const allExcludedDirs = [...new Set([...excludedDirectories, ...ignored.dirs])];
   const allExcludedPaths = [...new Set([...excludedInside(root.path), ...ignored.paths])];
-  const allDenied = [...new Set([...credentialPatterns, ...ignored.globs.filter(g => !g.includes('/'))])];
+  const allDenied = [...new Set([...credentialPatterns, ...ignored.names])];
   const value = await run(['search', ...rootArgs(handle(root)), rel || '.', b64(query), ...(p.caseSensitive ? [] : ['--icase']), '--max-matches', String(limit),
     '--max-entries', String(workspaceLimits.searchCandidates), '--max-depth', String(workspaceLimits.searchDepth), '--deadline-ms', String(workspaceLimits.searchMs),
     '--max-file-bytes', String(workspaceLimits.searchFileBytes), ...(root.policy.hidden ? ['--hidden'] : []), ...allExcludedDirs.flatMap(name => ['--exclude', name]),
     ...allDenied.flatMap(item => ['--deny', item]), ...allExcludedPaths.flatMap(location => ['--exclude-path', b64(location)]), ...(cursor ? ['--after', cursor] : [])],
     { signal, timeoutMs: workspaceLimits.searchMs + 5000 });
-  const files: SearchMatch[] = value.files.flatMap((file: any) => { const path = decodePath(file, 'path'); return path === null ? [] : [{ path: rel ? rel + '/' + path : path, version: 'sha256:' + file.sha256, matches: file.matches }]; });
+  const files: SearchMatch[] = [];
+  for (const file of value.files) { const name = decodePath(file, 'path'), path = rel && name !== null ? rel + '/' + name : name; if (path !== null && !await ignored.hides(path, false)) files.push({ path, version: 'sha256:' + file.sha256, matches: file.matches }); }
   return { mode: 'literal' as const, caseSensitive: p.caseSensitive === true, files, searchedFiles: value.searched, skippedLarge: value.skippedLarge, skippedBinary: value.skippedBinary,
-    complete: !value.stopped, ...(value.stopped ? { stoppedBecause: stopReason(value.stopped) } : {}), ...(value.next ? { nextCursor: value.next } : {}),
-    note: `Searched regular text files up to ${workspaceLimits.searchFileBytes / 1024 / 1024} MiB; ${excludedDirectories.slice(0, 6).join(', ')} and similar folders${root.policy.hidden ? '' : ', hidden files'} and credential files are skipped.` };
+    complete: !value.stopped && !value.unreadable, ...(value.stopped ? { stoppedBecause: stopReason(value.stopped) } : {}), ...(value.unreadable ? { unreadableFolders: value.unreadable } : {}), ...(value.next ? { nextCursor: value.next } : {}),
+    note: `Searched regular text files up to ${workspaceLimits.searchFileBytes / 1024 / 1024} MiB; ${excludedDirectories.slice(0, 6).join(', ')} and similar folders${root.policy.hidden ? '' : ', hidden files'}, credential files and what .palignore names are skipped.` };
 }
 
 /**
@@ -102,13 +107,12 @@ export async function search(root: WorkspaceRoot, rel: string, query: string, p:
  * read again through the confined helper, so a link swapped in during the search cannot leak content.
  */
 async function regexSearch(root: WorkspaceRoot, rel: string, pattern: string, limit: number, caseSensitive: boolean, signal?: AbortSignal) {
-  const ignored = loadPalIgnore(root.path);
+  const ignored = await palIgnore(root.path);
   const allExcludedDirs = [...new Set([...excludedDirectories, ...ignored.dirs])];
   const allExcludedPaths = [...new Set([...excludedInside(root.path), ...ignored.paths])];
   const args = ['--json', '--no-config', '--no-follow', '--no-ignore', '--max-filesize', String(workspaceLimits.searchFileBytes), '--max-depth', String(workspaceLimits.searchDepth),
     '--max-count', '20', ...(caseSensitive ? [] : ['--ignore-case']), ...(root.policy.hidden ? ['--hidden'] : []),
-    ...allExcludedDirs.flatMap(name => ['--glob', `!${name}/`]), ...credentialPatterns.flatMap(item => ['--glob', `!${item}`]),
-    ...ignored.globs.flatMap(item => ['--glob', `!${item}`, '--glob', `!${item}/**`]),
+    ...allExcludedDirs.flatMap(name => ['--glob', `!${name}/`]), ...[...credentialPatterns, ...ignored.names].flatMap(item => ['--glob', `!${item}`]),
     ...allExcludedPaths.flatMap(location => ['--glob', `!/${location}`]),
     '--regexp', pattern, '--', rel || '.'];
   const candidates = new Map<string, Set<number>>(); let stopped = '', count = 0;
@@ -145,6 +149,7 @@ async function regexSearch(root: WorkspaceRoot, rel: string, pattern: string, li
   const files: SearchMatch[] = [];
   for (const [path, lines] of candidates) {
     try { readable(root, path); } catch { continue; }
+    if (await ignored.hides(path, false)) continue;
     let excerpt;
     try { excerpt = await readText(root, path, signal); } catch { continue; }
     if (excerpt.binary) continue;

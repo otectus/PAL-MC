@@ -29,6 +29,8 @@ export const referenceSchema = z.discriminatedUnion('kind', [
     span: z.strictObject({ start: z.number().min(0).max(24 * 3600), end: z.number().min(0).max(24 * 3600) }).refine(value => value.end > value.start).optional() }),
   z.strictObject({ kind: z.literal('collection'), id: z.string().min(1).max(100), label: z.string().max(200).optional() }),
   z.strictObject({ kind: z.literal('conversation'), sessionId: id, label: z.string().max(200).optional() }),
+  // A Minecraft report the user attached. The draft holds only this; the broker adds the content at send.
+  z.strictObject({ kind: z.literal('mc_evidence'), id, label: z.string().max(200).optional() }),
 ]);
 export type Reference = z.infer<typeof referenceSchema>;
 export type ReferenceCandidate = { kind: Reference['kind']; label: string; detail: string; ref: Reference };
@@ -91,6 +93,7 @@ export class References {
       if (ref.span && !isTimedText(version.mime, version.name)) throw new Error('Only a time-coded transcript has parts to pick');
       return { ...ref, versionId: version.versionId, label: version.name + (ref.span ? ` ${spanLabel(ref.span.start, ref.span.end)}` : '') };
     }
+    if (ref.kind === 'mc_evidence') return { ...ref, label: this.core.minecraft.evidence.label(session, ref.id) };
     if (ref.kind === 'collection') { const collection = this.core.collections.bound(session).find(item => item.id === ref.id); if (!collection) throw new Error('That collection is not bound to this conversation'); return { ...ref, label: collection.name }; }
     const other = this.sameProject(session, ref.sessionId); return { ...ref, label: other.title || 'Conversation' };
   }
@@ -108,7 +111,7 @@ export class References {
   async resolve(session: Session, value: unknown, question: string, signal: AbortSignal, routeOverride?: import('../tools/contracts.ts').ProcessingRoute, dryRun = false): Promise<ResolvedReferences> {
     const refs = validReferences(value);
     const managed = ['ollama',...apiProviders].includes(session.provider);
-    if (refs.length && (!managed || session.temporary)) throw new Error('References work in saved Ollama and API conversations');
+    if (refs.some(ref => ref.kind !== 'mc_evidence') && (!managed || session.temporary)) throw new Error('References work in saved Ollama and API conversations');
     // A helper reads for its own destination; a message reads for the conversation's model.
     const route = routeOverride ?? (await this.workbench.route(session.id, signal)).route;
     const blocks: string[] = [], images: string[] = [], labels: string[] = [], notes: string[] = [], policies: DestinationPolicy[] = [];
@@ -191,6 +194,11 @@ export class References {
         if (!collection) throw new Error('A referenced collection is no longer bound to this conversation');
         if (route !== 'local' && !collection.allowCloud) throw new Error(`${collection.name} is set to stay with local models`);
         collectionIds.push(collection.id); labels.push(collection.name);
+      } else if (ref.kind === 'mc_evidence') {
+        const evidence = await this.core.minecraft.evidence.resolve(session, ref.id, route);
+        policies.push(evidence.policy);
+        add({ kind: 'minecraft-evidence', source: evidence.label, observed: new Date(evidence.observedAt).toISOString() }, evidence.text);
+        labels.push(evidence.label);
       } else {
         const other = this.sameProject(session, ref.sessionId);
         // Another conversation's text goes no further than that conversation's own destination did.

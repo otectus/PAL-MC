@@ -13,6 +13,7 @@
  */
 import { spawn, execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -55,12 +56,15 @@ export type SandboxResult = { exitCode: number | null; signal: string | null; ti
   outputs: { name: string; bytes: Buffer }[]; outputProblem?: string; enforced: Enforcement };
 /** What the launcher itself gets: no keys and no session variables beyond what a systemd scope needs. */
 function spawnEnv(status: Isolation) { return { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', ...(status.cgroup ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || '', DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || '' } : {}) }; }
-type SandboxRequest = { argv: string[]; binds: Bind[]; cwd: string; env?: Record<string, string>; network?: boolean; limits?: Partial<Limits>; collectOutput?: boolean };
+type SandboxRequest = { argv: string[]; binds: Bind[]; cwd: string; env?: Record<string, string>; network?: boolean; limits?: Partial<Limits>; collectOutput?: boolean;
+  /** Host folders shown read-only below `target`, with everything a run writes there going to `upper` instead. */
+  overlays?: { lower: string[]; upper: string; work: string; target: string }[]; /** Room in /tmp and the home folder, both in memory. */ tmpBytes?: number; homeBytes?: number };
 /** The one command line every confined program starts with; the limits it enforces are the ones `isolation` reports. */
 function sandboxCommand(status: Isolation, p: SandboxRequest, limits: Limits, outputFolder: boolean, inner: string[]) {
   const env = { PATH: '/usr/bin', LANG: 'C.UTF-8', HOME: '/work/home', TMPDIR: '/tmp', MPLBACKEND: 'Agg', MPLCONFIGDIR: '/tmp/matplotlib', PYTHONDONTWRITEBYTECODE: '1', OPENBLAS_NUM_THREADS: '2', OMP_NUM_THREADS: '2', ...(p.env || {}) };
   const args = [...systemBinds(), '--unshare-all', '--unshare-user', ...(p.network ? ['--share-net', '--ro-bind-try', '/etc/resolv.conf', '/etc/resolv.conf', '--ro-bind-try', '/etc/hosts', '/etc/hosts'] : []),
-    '--die-with-parent', '--new-session', '--disable-userns', '--hostname', 'pal-lab', '--size', String(256 * 1024 * 1024), '--tmpfs', '/tmp', '--dir', '/work', '--size', String(32 * 1024 * 1024), '--tmpfs', '/work/home',
+    '--die-with-parent', '--new-session', '--disable-userns', '--hostname', 'pal-lab', '--size', String(p.tmpBytes || 256 * 1024 * 1024), '--tmpfs', '/tmp', '--dir', '/work', '--size', String(p.homeBytes || 32 * 1024 * 1024), '--tmpfs', '/work/home',
+    ...(p.overlays || []).flatMap(item => [...item.lower.flatMap(path => ['--overlay-src', path]), '--overlay', item.upper, item.work, item.target]),
     ...(outputFolder ? ['--size', String(limits.outputBytes), '--tmpfs', '/work/output'] : []),
     ...p.binds.flatMap(bind => [bind.writable ? '--bind' : '--ro-bind', bind.source, bind.target]), '--chdir', p.cwd, '--clearenv', ...Object.entries(env).flatMap(([key, value]) => ['--setenv', key, value]), '--'];
   let command = '/usr/bin/bwrap', commandArgs = [...args, ...inner];
@@ -97,8 +101,10 @@ export async function sandboxed(p: SandboxRequest & { signal: AbortSignal; onCon
     p.signal.throwIfAborted();
     const child = spawn(command, commandArgs, { detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe', ...(p.onControl ? ['pipe' as const] : [])], env: spawnEnv(status) });
     let stdout = '', stderr = '', truncated = false, timedOut = false, cancelled = false, archive: Buffer[] = [], archiveBytes = 0, archiveOverflow = false;
+    // A character can arrive split over two chunks; each stream keeps its own incomplete tail.
+    const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
     const take = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
-      const text = chunk.toString('utf8'), used = Buffer.byteLength(stdout) + Buffer.byteLength(stderr);
+      const text = decoders[stream].write(chunk), used = Buffer.byteLength(stdout) + Buffer.byteLength(stderr);
       if (used >= limits.displayBytes) { truncated = true; return; }
       const piece = text.slice(0, limits.displayBytes - used);
       if (piece.length < text.length) truncated = true;

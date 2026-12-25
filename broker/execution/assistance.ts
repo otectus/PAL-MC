@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Core } from '../core.ts';
 import type { Session } from '../types.ts';
 import type { Workbench } from '../workbench.ts';
-import { lineDiff } from '../file-proposals.ts';
+import { lineDiff } from '../text-diff.ts';
 import { isCloudModel, ollamaJson } from '../ollama.ts';
 import { taskOutput } from '../provider-completion.ts';
 import { apiTextRequest } from '../api-providers.ts';
