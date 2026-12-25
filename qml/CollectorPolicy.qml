@@ -12,6 +12,12 @@ ColumnLayout {
     readonly property string adapters: decodeURIComponent(String(Qt.resolvedUrl("../broker/graph-memory/adapters/")).replace("file://", ""))
     spacing: Theme.space2
     function update(patch) { host.updatePolicy(patch) }
+    // Folders the file collector cannot watch, or only in part.
+    readonly property var missed: ((App.state.memory || ({})).watching || []).filter(item => item.state === "partial" || item.state === "unavailable")
+    function missedText(item) {
+        const why = item.reason === "SYSTEM_LIMIT" ? "this computer has no file watches left (fs.inotify.max_user_watches)" : item.reason === "FOLDER_LIMIT" ? "it has more folders than PAL watches at once" : item.reason === "UNREADABLE" ? "a folder in it cannot be read" : item.reason === "OVERFLOW" ? "too much changed at once" : "the folder is not there"
+        return (item.state === "partial" ? "Only part of " + item.root + " is watched: " : item.root + " is not watched: ") + why + "." + (item.retryAt ? " PAL tries again by itself." : "")
+    }
     function listOf() { const found = []; for (let i = 0; i < folders.length; i++) found.push(folders[i]); return found }
     CText { text: "What PAL may observe"; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
     CText { text: "Everything here is off until you choose it. Observations stay on this computer and expire by themselves. No document, command or screen is read."; color: Theme.muted; font.pixelSize: Theme.caption; wrapMode: Text.Wrap; Layout.fillWidth: true }
@@ -57,6 +63,15 @@ ColumnLayout {
     }
     CText { visible: collectors.policy.editor_enabled === true; text: "An editor tells PAL the path of the document it shows. A path outside the approved folders is dropped at once; the document’s text is never sent."; color: Theme.muted; font.pixelSize: Theme.caption; wrapMode: Text.Wrap; Layout.fillWidth: true }
     CCheckBox { objectName: "policyFiles"; text: "Files that change in approved folders"; enabled: collectors.ready; checked: collectors.policy.filesystem_enabled === true; onClicked: collectors.update({ filesystem_enabled: checked }) }
+    Repeater {
+        model: collectors.policy.filesystem_enabled === true ? collectors.missed : []
+        CText {
+            required property var modelData
+            required property int index
+            objectName: "policyCoverage_" + index
+            text: collectors.missedText(modelData); color: Theme.amber; font.pixelSize: Theme.caption; wrapMode: Text.Wrap; Layout.fillWidth: true
+        }
+    }
     CCheckBox { objectName: "policyKitty"; text: "Which folder a Kitty terminal is in"; enabled: collectors.ready; checked: collectors.policy.kitty_enabled === true; onClicked: collectors.update({ kitty_enabled: checked }) }
     RowLayout {
         visible: collectors.policy.kitty_enabled === true

@@ -39,6 +39,7 @@ Popup {
     readonly property var allEntries:visible ? buildEntries().concat(brokerEntries||[]) : []
     readonly property var results:rankedEntries()
 
+    function mcDetail(text) { return App.state.settings?.minecraft?.enabled === false ? "Minecraft tools are off; turn them on first" : text }
     function buildEntries() {
         let entries=[
             {id:"page:chat",kind:"page",title:"Chat",detail:"Open the current conversation",page:0},
@@ -57,9 +58,17 @@ Popup {
             {id:"workbench:artifacts",kind:"workbench",title:"Show artifacts",detail:"Workbench › Images (all files)",search:"artifacts produced files outputs gallery",value:"images"},
             {id:"workbench:runs",kind:"workbench",title:"Show active runs",detail:"Workbench › Runs",search:"active runs jobs operations code lab",value:"runs"},
             {id:"workbench:terminal",kind:"workbench",title:"Open a terminal",detail:"Workbench › Terminal · Bash or Fish on this computer",search:"terminal shell bash fish zsh command line console pty",value:"terminal"},
-            {id:"mc:parity",kind:"workbench",title:"Check Mod↔Pack Parity",detail:"Workbench › Minecraft · SHA-256 build parity against linked packs",search:"minecraft mod pack parity sha256 build jar check",value:"minecraft"},
-            {id:"mc:resource",kind:"workbench",title:"Resolve MC Resource",detail:"Workbench › Minecraft · Trace effective resource/data pack layers",search:"minecraft resolve resource datapack resourcepack tag override",value:"minecraft"},
-            {id:"mc:link",kind:"workbench",title:"Link Pack Read-Only",detail:"Workbench › Minecraft · Attach a CurseForge, Modrinth, or Prism instance read-only",search:"minecraft link pack instance archive mrpack readonly",value:"minecraft"},
+            {id:"mc:parity",kind:"minecraft",title:"Compare build with installed mod",detail:mcDetail("Workbench › Minecraft · Is the installed JAR your build?"),search:"minecraft mod pack parity sha256 build jar check",value:"parity"},
+            {id:"mc:resource",kind:"minecraft",title:"Resolve a Minecraft resource",detail:mcDetail("Workbench › Minecraft · Which pack or mod supplies a file"),search:"minecraft resolve resource datapack resourcepack tag override",value:"resource"},
+            {id:"mc:link",kind:"minecraft",title:"Link a Minecraft pack",detail:mcDetail("Workbench › Minecraft · Choose an instance or archive to read"),search:"minecraft link pack instance archive mrpack readonly",value:"link"},
+            {id:"mc:ask-installed",kind:"minecraft",title:"Is my fix actually installed?",detail:mcDetail("Workbench › Minecraft · Compares your build, the pack and its newest launch"),search:"minecraft is my fix actually installed fix installed loaded running build jar pack",value:"mc_ask_installed"},
+            {id:"mc:ask-port",kind:"minecraft",title:"Does the port behave the same?",detail:mcDetail("Workbench › Minecraft · Compares two editions of a mod by what they register, need and ship"),search:"minecraft does the port behave the same port missing neoforge forge edition loader parity",value:"mc_ask_port"},
+            {id:"mc:ask-quest",kind:"minecraft",title:"Why can’t this quest be completed?",detail:mcDetail("Workbench › Minecraft · Follows items, recipes and prerequisites of one FTB quest"),search:"minecraft why can’t this quest be completed quest ftb quests blocked completable recipe progression",value:"mc_ask_quest"},
+            {id:"mc:ask-failure",kind:"minecraft",title:"What caused this crash or slowdown?",detail:mcDetail("Workbench › Minecraft · Reads the newest run’s logs, crash report and Spark profiles"),search:"minecraft what caused this crash or slowdown crash slow lag tps log spark profile failure",value:"mc_ask_failure"},
+            {id:"mc:ask-release",kind:"minecraft",title:"What can I ship?",detail:mcDetail("Workbench › Minecraft · Checks each edition’s files, versions and notes; publishes nothing"),search:"minecraft what can i ship release ship publish changelog version",value:"mc_ask_release"},
+            {id:"mc:content",kind:"minecraft",searchOnly:true,title:"Review pack content",detail:mcDetail("Workbench › Minecraft · Recipes, scripts, quests, tags and translations"),search:"minecraft review pack content recipes kubejs scripts quests tags language",value:"mc_content_review"},
+            {id:"mc:build",kind:"minecraft",searchOnly:true,title:"Build this mod on a copy",detail:mcDetail("Workbench › Minecraft · You review the exact command first"),search:"minecraft build test gradle mod compile",value:"build"},
+            {id:"mc:release",kind:"minecraft",searchOnly:true,title:"Prepare a mod release",detail:mcDetail("Workbench › Minecraft · Notes, checks and publishing you confirm"),search:"minecraft prepare release publish modrinth curseforge github notes",value:"release"},
             {id:"mc:toggle",kind:"mcToggle",title:"Toggle Minecraft Tools",detail:"Enable or disable PAL for Minecraft workspace intelligence",search:"minecraft toggle tools disable enable worker"},
             {id:"page:recipes",kind:"workflow",title:"Project recipes",detail:"Reviewed one-turn recipes: compare options, review a plan, prepare a handoff…",search:"project recipes workflows starters compare options review plan handoff explain subsystem diff crash release error"}
         ]
@@ -86,7 +95,7 @@ Popup {
         let matches=allEntries.filter(entry=>{
             if(seen[entry.id])return false
             seen[entry.id]=true
-            if(!query){const destination=destinationId(entry);return favorites.indexOf(destination)>=0||recents.indexOf(destination)>=0||entry.kind==="page"||entry.kind==="workflow"||entry.kind==="workbench"||entry.kind==="clock"||entry.kind==="bookmark"}
+            if(!query){if(entry.searchOnly&&favorites.indexOf(destinationId(entry))<0&&recents.indexOf(destinationId(entry))<0)return false;const destination=destinationId(entry);return favorites.indexOf(destination)>=0||recents.indexOf(destination)>=0||entry.kind==="page"||entry.kind==="workflow"||entry.kind==="workbench"||entry.kind==="minecraft"||entry.kind==="clock"||entry.kind==="bookmark"}
             return (entry.search||entry.title+" "+entry.detail+" "+entry.kind).toLowerCase().indexOf(query)>=0
         })
         matches.sort((a,b)=>{
@@ -139,6 +148,7 @@ Popup {
         else if(entry.kind==="workflow")workflowsRequested()
         else if(entry.kind==="clock")clockRequested()
         else if(entry.kind==="workbench"){pageRequested(0);WorkbenchState.createRequested=entry.value==="create";WorkbenchState.show(entry.value==="create"?"images":entry.value)}
+        else if(entry.kind==="minecraft"){if(App.state.settings?.minecraft?.enabled===false){error="Minecraft tools are off. Choose “Toggle Minecraft Tools” or turn them on in Settings › Application.";return}pageRequested(0);WorkbenchState.openMinecraft(App.selectedId,entry.value)}
         else if(entry.kind==="mcToggle"){const on=!(App.state.settings?.minecraft?.enabled!==false);App.rpc("settings.update",{minecraft:{enabled:on}})}
         else if(entry.kind==="script"){
             scriptReview.script=entry.value

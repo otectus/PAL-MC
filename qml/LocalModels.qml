@@ -27,7 +27,14 @@ CDialog {
     RowLayout {
         Layout.fillWidth:true
         CField { id:pullName;objectName:"modelPullName";Layout.fillWidth:true;placeholderText:"Model to download, such as qwen3:8b";maximumLength:200;Accessible.name:"Model to download";onAccepted:if(pullButton.enabled)pullButton.clicked() }
-        CButton { id:pullButton;objectName:"modelPull";text:"Download";enabled:App.connected&&!models.pulling&&models.request<0&&pullName.text.trim().length>0;onClicked:models.call("models.pull",{model:pullName.text.trim()}) }
+        CButton { id:pullButton;objectName:"modelPull";text:"Download";enabled:App.connected&&!models.pulling&&models.request<0&&pullName.text.trim().length>0;onClicked:models.call("models.pull",{model:pullName.text.trim(),idleMinutes:patience.minutes}) }
+    }
+    CComboBox {
+        id:patience;objectName:"modelPullPatience";Layout.fillWidth:true
+        readonly property var choices:[10,30,120]
+        readonly property int minutes:choices[Math.max(0,currentIndex)]
+        model:["Stop when nothing arrives for 10 minutes","Stop when nothing arrives for 30 minutes","Stop when nothing arrives for 2 hours"]
+        Accessible.name:"When to give up on a stalled download"
     }
     // RC-11: a warning only; a download is never refused for it.
     CText {

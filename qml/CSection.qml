@@ -9,6 +9,7 @@ CFrame {
     property string hint
     property bool expanded: true
     function revealSection() { expanded = true }
+    function focusHeading() { heading.forceActiveFocus(Qt.ShortcutFocusReason) }
 
     Layout.fillWidth: true
     Layout.minimumWidth: 0

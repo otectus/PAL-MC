@@ -19,7 +19,12 @@ CDialog {
         text:"Back up your conversations and review what will change before restoring a profile. Credentials and active permissions stay with this computer."
         color:Theme.muted;font.pixelSize:Theme.secondary;wrapMode:Text.Wrap
     }
-    CText { visible:recovery.request>=0;text:recovery.operation==="recovery.activate"?"Staging the reviewed restore. Editing is paused until the broker restarts.":"Working…";color:Theme.amber;Accessible.name:text }
+    CText {
+        objectName:"recoveryProgress";visible:recovery.request>=0;color:Theme.amber;Accessible.name:text
+        readonly property var progress:App.state.recoveryBackup||null
+        text:recovery.operation==="recovery.activate"?"Staging the reviewed restore. Editing is paused until the broker restarts."
+            :recovery.operation==="recovery.backup"&&progress?progress.phase+(progress.total>0?": "+Number(progress.done).toLocaleString(Qt.locale(),"f",0)+" of "+Number(progress.total).toLocaleString(Qt.locale(),"f",0):"…"):"Working…"
+    }
 
     CText { visible:!App.connected;text:"Reconnect to create a backup or review a restore.";color:Theme.amber;wrapMode:Text.Wrap }
     CSection {
@@ -41,11 +46,17 @@ CDialog {
             enabled:App.connected && recovery.request<0
             onClicked:recovery.call("recovery.backup",{includeContent:content.checked,includeArtifactBytes:artifactBytes.checked})
         }
+        CButton {
+            objectName:"cancelBackup";Layout.fillWidth:true;text:"Cancel backup"
+            visible:recovery.request>=0&&recovery.operation==="recovery.backup"
+            enabled:App.connected
+            onClicked:App.rpc("recovery.backupCancel",{})
+        }
     }
 
     CSection {
         title:"Restore from a backup"
-        description:"Review the exact contents and replacement behavior before PAL changes anything. This computer keeps its connections, keys, paired phones and preferences."
+        description:"Review the exact contents and replacement behavior before PAL changes anything. The review lists what this computer keeps and what is reset."
         CField { id:source;objectName:"restoreDirectory";Layout.fillWidth:true;placeholderText:"Backup directory";Accessible.name:"Backup directory";onTextChanged:recovery.review={} }
         GridLayout {
             Layout.fillWidth:true;columns:recovery.compactForm?1:2;columnSpacing:Theme.space2;rowSpacing:Theme.space2

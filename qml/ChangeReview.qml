@@ -175,7 +175,7 @@ Item {
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 0
                         CText { text: trashRow.modelData.path; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
-                        CText { text: (trashRow.modelData.type === "directory" ? "Folder" : "File") + " · " + new Date(trashRow.modelData.at).toLocaleString(Qt.locale(), Locale.ShortFormat) + (trashRow.modelData.state === "trashing" ? " · was being moved when PAL stopped" : ""); color: Theme.muted; font.pixelSize: Theme.caption; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+                        CText { text: (trashRow.modelData.type === "directory" ? "Folder" : "File") + " · " + new Date(trashRow.modelData.at).toLocaleString(Qt.locale(), Locale.ShortFormat) + (({ trashing: " · was being moved when PAL stopped", restoring: " · was being restored when PAL stopped", duplicate: " · the original is still in place; this is a checked copy" })[trashRow.modelData.state] || ""); color: Theme.muted; font.pixelSize: Theme.caption; elide: Text.ElideRight; wrapMode: Text.NoWrap }
                     }
                     CButton { objectName: "trashRestore_" + trashRow.index; text: "Restore…"; quiet: true; implicitHeight: Theme.compactHeight; enabled: !review.working && App.connected; Accessible.name: "Restore " + trashRow.modelData.path; onClicked: review.undoSet(trashRow.modelData.changeSetId) }
                     CButton { objectName: "trashPurge_" + trashRow.index; text: "Delete…"; quiet: true; danger: true; implicitHeight: Theme.compactHeight; enabled: !review.working && App.connected; Accessible.name: "Delete " + trashRow.modelData.path + " permanently"; onClicked: purgeDialog.openFor(trashRow.modelData) }

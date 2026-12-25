@@ -84,6 +84,14 @@ Item {
         const session = (App.state?.sessions || []).find(item => item.id === op.sessionId)
         return session?.title || op.sessionId
     }
+    // What a command changed in its folder, as far as PAL could compare it.
+    function changesText(details) {
+        if (!details || details.changeNote === undefined && !(details.changedFiles || []).length) return ""
+        const total = (details.changedFiles || []).length + (details.changesOmitted || 0), counts = details.changeCounts || {}, unverified = (details.changesUnverified || []).length
+        const parts = [["created", counts.created], ["changed", counts.modified], ["deleted", counts.deleted]].filter(item => item[1] > 0).map(item => item[1] + " " + item[0])
+        const said = details.changeCoverage === "none" ? "Changes unknown" : total === 0 ? "No changed files found" : (parts.length ? "Files: " + parts.join(", ") : total + (total === 1 ? " changed file" : " changed files")) + (unverified ? " (" + unverified + " not verified)" : "")
+        return said + (details.changeNote ? " · " + details.changeNote : "")
+    }
     function detailLimits(op) {
         const limits = op?.details?.limits
         if (!limits || typeof limits !== "object") return ""
@@ -303,9 +311,9 @@ Item {
             text:selected?.details?.sessionKernel ? "Cell " + selected.details.sessionKernel.sequence + " of an analysis session" + (selected.details.sessionKernel.earlier ? ". It ran after " + (selected.details.sessionKernel.earlier === 1 ? "1 earlier cell" : selected.details.sessionKernel.earlier + " earlier cells") + ", so running it again on its own may give a different result." : ".") : "" }
         CButton { visible:!!selected?.parentId; text:"Open previous run"; quiet:true; onClicked:runs.openDetail({id:selected.parentId}) }
         CText { visible:selected?.kind === "command.run" || selected?.kind === "command.host"; text:"Command workspace" + (selected?.details?.root ? " · " + selected?.details?.root : ""); font.pixelSize:Theme.secondary }
-        CText { visible:(selected?.details?.changedFiles || []).length > 0; Layout.fillWidth:true; wrapMode:Text.Wrap; text:(selected?.details?.changedFiles || []).length + " changed file(s) recorded" + (selected?.details?.changeNote ? " · " + selected?.details?.changeNote : ""); color:Theme.muted; font.pixelSize:Theme.caption }
+        CText { objectName:"runChanges"; visible:text.length > 0; Layout.fillWidth:true; wrapMode:Text.Wrap; text:runs.changesText(selected?.details); color:Theme.muted; font.pixelSize:Theme.caption }
         Repeater { model:(selected?.details?.changedFiles || []).slice(0, 20); CButton { required property var modelData; Layout.fillWidth:true; visible:!!selected?.witness?.root; text:"Preview changed file · " + modelData; quiet:true; Accessible.name:"Preview changed file " + modelData; onClicked:runs.openChangedFile(modelData) } }
-        CText { visible:(selected?.details?.changedFiles || []).length > 20; text:"Only the first 20 recorded paths are shown here."; color:Theme.muted; font.pixelSize:Theme.caption }
+        CText { visible:(selected?.details?.changedFiles || []).length > 20; text:"Only the first 20 of " + ((selected?.details?.changedFiles || []).length + (selected?.details?.changesOmitted || 0)) + " paths are shown here."; color:Theme.muted; font.pixelSize:Theme.caption }
         CText { visible:(selected?.details?.changedFiles || []).length > 0 && !selected?.witness?.root; Layout.fillWidth:true; wrapMode:Text.Wrap; text:"Changed paths were recorded, but the workspace folder ID is unavailable for preview."; color:Theme.amber; font.pixelSize:Theme.caption }
         CText { visible:detailImages.length > 0; text:"Image outputs"; font.pixelSize:Theme.secondary }
         Repeater { model:detailImages; CButton { required property var modelData; Layout.fillWidth:true; text:"Open image · " + modelData.name; quiet:true; Accessible.name:"Open image output " + modelData.name; onClicked:runs.openResultImage(modelData) } }

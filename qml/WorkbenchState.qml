@@ -125,6 +125,10 @@ QtObject {
     }
     // A recording another pane, or a time cited in a reply, asked to open; taken once by the Media pane.
     property var recordingTarget: null
+    // What the palette asked the Minecraft pane to put the keyboard on; taken once, also when the pane loads later.
+    property var minecraftAction: null
+    function openMinecraft(sessionId, action) { minecraftAction = { sessionId: sessionId, action: action }; show("minecraft") }
+    function takeMinecraftAction(sessionId) { const wanted = minecraftAction; if (!wanted || wanted.sessionId !== sessionId) return ""; minecraftAction = null; return wanted.action }
     // Which account service the Accounts pane opens on.
     property string accountsService: ""
     function openAccounts(service) { accountsService = service; show("accounts") }

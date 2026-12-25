@@ -9,25 +9,27 @@ CDialog {
     objectName: "mcLinkDialog"
     accessibleTitle: qsTr("Link Minecraft Pack Read-Only")
     property var appHost: typeof App !== "undefined" ? App : null
-    property string sessionProvider: ""
-    property string sessionModel: ""
     property string errorText: ""
-    signal linkSubmitted(string targetPath, bool allowCloud)
+    property var policy: ({ remote: false, cloud: false })
+    property var choices: null
+    property string phones: ""
+    /** A choice made by hand is not replaced by a default that arrives later. */
+    property bool chosenByHand: false
+    signal linkSubmitted(string targetPath, var policy)
 
-    function defaultCloudAllowed() {
-        const p = String(sessionProvider || "")
-        if (p === "codex" || p === "claude" || p === "antigravity") return true
-        if (p === "ollama") return /(?::cloud|-cloud)$/i.test(String(sessionModel || ""))
-        if (p && p !== "compatible") return true
-        return false
-    }
+    // The dialog asks through its own client: an answer for an earlier conversation never sets this one's default.
+    property RpcClient rpc: RpcClient {}
 
-    function openWithDefaults(provider, model) {
-        sessionProvider = provider || ""
-        sessionModel = model || ""
-        pathField.text = ""
-        allowCloudBox.checked = defaultCloudAllowed()
-        errorText = ""
+    function openFor(sessionId, endpoint) {
+        pathField.text = ""; errorText = ""; chosenByHand = false
+        policy = { remote: false, cloud: false }
+        rpc.endpoint = endpoint || null
+        rpc.scope = sessionId + ":" + Date.now()
+        rpc.call("mc.link.defaults", sessionId ? { sessionId: sessionId } : {}, value => {
+            if (value.error || !value.choices) return
+            dialog.choices = value.choices; dialog.phones = value.phones || ""
+            if (!dialog.chosenByHand) dialog.policy = value.policy
+        })
         open()
         Qt.callLater(() => pathField.forceActiveFocus())
     }
@@ -39,7 +41,7 @@ CDialog {
         Layout.fillWidth: true
     }
     CText {
-        text: qsTr("PAL for Minecraft mounts linked instances, resource packs, data packs, and .mrpack/.zip archives strictly read-only and pins their filesystem identity (dev, ino).")
+        text: qsTr("PAL only reads a linked instance, resource pack, data pack or .mrpack/.zip archive. If it is replaced on disk, PAL stops reading it until you link it again.")
         color: Theme.muted
         font.pixelSize: Theme.secondary
         wrapMode: Text.Wrap
@@ -78,21 +80,16 @@ CDialog {
             }
         }
     }
-    CCheckBox {
-        id: allowCloudBox
-        objectName: "mcLinkAllowCloud"
-        text: qsTr("Allow hosted / cloud AI providers to read parity & resource metadata from this link")
+    CText { text: qsTr("Where models may process it"); font.pixelSize: Theme.secondary; font.weight: Font.DemiBold }
+    MinecraftSharing {
+        objectName: "mcLinkSharing"
+        pickerName: "mcLinkSharingPicker"
         Layout.fillWidth: true
+        policy: dialog.policy
+        choices: dialog.choices || fallback
+        onChosen: policy => { dialog.chosenByHand = true; dialog.policy = policy }
     }
-    CText {
-        text: allowCloudBox.checked
-            ? qsTr("Defaults to your active hosted session trust. Clear this box to keep this link local-only.")
-            : qsTr("Local-only: hosted providers (Codex, Claude, AntiGravity, cloud APIs) will be blocked from reading this link.")
-        color: allowCloudBox.checked ? Theme.muted : Theme.amber
-        font.pixelSize: Theme.caption
-        wrapMode: Text.Wrap
-        Layout.fillWidth: true
-    }
+    CText { visible: !!dialog.phones; text: dialog.phones; color: Theme.muted; font.pixelSize: Theme.caption }
     CText {
         visible: !!dialog.errorText
         text: dialog.errorText
@@ -121,7 +118,7 @@ CDialog {
                     dialog.errorText = qsTr("Choose a pack folder or .mrpack/.zip archive first.")
                     return
                 }
-                dialog.linkSubmitted(target, allowCloudBox.checked)
+                dialog.linkSubmitted(target, dialog.policy)
                 dialog.close()
             }
         }

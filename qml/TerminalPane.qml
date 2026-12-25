@@ -74,7 +74,7 @@ Item {
     function create() {
         const shell = (profiles.shells || [])[shellBox.currentIndex]
         const owner = sessionId, selection = selectionRevision
-        rpc.call("terminal.create", { shell: shell ? shell.id : "default", sessionId: owner, rows: Math.max(8, Math.floor(screenArea.height / cellHeight)), cols: Math.max(20, Math.floor(screenArea.width / cellWidth)) }, value => {
+        rpc.call("terminal.create", { shell: shell ? shell.id : "default", accountVariables: keysBox.checked, sessionId: owner, rows: Math.max(8, Math.floor(screenArea.height / cellHeight)), cols: Math.max(20, Math.floor(screenArea.width / cellWidth)) }, value => {
             if (value.error) { error = value.error; return }
             // Creating a shell is durable, but it does not steal the view after the user has
             // selected a different terminal or conversation while the broker was busy.
@@ -168,6 +168,8 @@ Item {
             Layout.fillWidth: true; spacing: Theme.space2
             CComboBox { id: shellBox; objectName: "terminalShell"; property bool chosen: false; width: Math.min(Theme.fieldMedium, parent.width); model: (term.profiles.shells || []).map(s => s.label); onActivated: chosen = true; Accessible.name: "Shell for a new terminal" }
             CButton { objectName: "terminalNew"; text: "New terminal"; prominent: !term.terminals.length; enabled: term.profiles.worker === "available"; help: "Starts the chosen shell on this computer in this conversation’s folder"; onClicked: term.create() }
+            CCheckBox { id: keysBox; objectName: "terminalAccountVariables"; text: "Pass account keys"; checked: false; Layout.fillWidth: false; width: Math.min(implicitWidth, parent.width)
+                readonly property string help: "Off: variables that look like account keys or tokens, such as GITHUB_TOKEN, stay out of the new terminal."; Accessible.description: help; CTip { visible: keysBox.hovered; text: keysBox.help } }
             Repeater {
                 model: term.terminals
                 CButton { required property var modelData; objectName: "terminal_" + modelData.id; width: Math.min(implicitWidth, parent.width); implicitHeight: Theme.compactHeight; quiet: modelData.id !== term.terminalId; primary: modelData.id === term.terminalId
@@ -178,6 +180,7 @@ Item {
         CText { objectName: "terminalBadge";visible:!!term.current;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:Theme.caption;color:Theme.muted
             text:term.current?"On "+term.current.host+" · "+term.current.shell+" · desktop account ("+term.current.account+")\n"+term.current.cwd+" · "+term.stateLabel(term.current.state)
                 +(term.current.foreground&&term.current.foreground.name!==term.current.shell?" · running "+term.current.foreground.name:"")
+                +(term.current.withheldVariables?" · "+term.current.withheldVariables+(term.current.withheldVariables===1?" account variable":" account variables")+" not passed":"")
                 +(term.phoneControls?"\nController · "+(term.current.controller.name||"a paired phone")+" is typing":term.controlling?"\nController · this desktop is typing":"\nController · viewing only"):"" }
         Flow {
             visible: !!term.current; Layout.fillWidth: true; spacing: Theme.space2

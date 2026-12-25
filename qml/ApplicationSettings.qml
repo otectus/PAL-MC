@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "minecraft"
 // Settings › Application: Minecraft tools, appearance, shortcut, sending, provider usage limits, clock, backups and health, and quitting.
 ColumnLayout {
     id:application
@@ -15,6 +16,15 @@ ColumnLayout {
             enabled:App.connected
             onClicked:App.rpc("settings.update",{minecraft:{enabled:checked}})
         }
+        CCheckBox {
+            objectName:"minecraftAutoDetect"
+            text:"Recognize Minecraft projects by their files"
+            checked:App.state.settings?.minecraft?.autoDetect!==false
+            enabled:App.connected&&App.state.settings?.minecraft?.enabled!==false
+            onClicked:App.rpc("settings.update",{minecraft:{autoDetect:checked}})
+        }
+        CText { text:"When off, only a project you link a pack to gets Minecraft tools in its conversations.";color:Theme.muted;font.pixelSize:Theme.caption;wrapMode:Text.Wrap;Layout.fillWidth:true }
+        MinecraftStorage { objectName:"minecraftStorage";Layout.fillWidth:true;active:App.connected&&App.state.settings?.minecraft?.enabled!==false }
         CText { text:"Turning Minecraft tools off hides the Minecraft pane and status chip, terminates the background worker, and deletes the derived Minecraft index.";color:Theme.muted;font.pixelSize:Theme.secondary;wrapMode:Text.Wrap;Layout.fillWidth:true }
     }
     CSection {

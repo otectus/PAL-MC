@@ -59,6 +59,7 @@ ColumnLayout {
             : code.info.job ? "Reading " + code.info.job.processed + " of " + code.info.job.total + " files…" : code.info.symbols + (code.info.symbols === 1 ? " symbol in " : " symbols in ") + code.info.files + (code.info.files === 1 ? " file" : " files") + (code.info.languages.length ? " · " + code.info.languages.join(", ") : "") + (code.info.problems ? " · " + code.info.problems + " could not be read" : "")
         color: Theme.muted; font.pixelSize: Theme.secondary; Layout.fillWidth: true
     }
+    CText { objectName: "codePartial"; visible: !!code.info.partial && !code.info.job; text: code.info.partial || ""; color: Theme.amber; font.pixelSize: Theme.caption; wrapMode: Text.Wrap; Layout.fillWidth: true }
     CCheckBox { objectName: "codeEnabled"; visible: !code.info.refused; text: "Index this project’s code"; checked: code.info.enabled === true; enabled: !writer.busy; onClicked: code.configure({ enabled: checked }) }
     CCheckBox { objectName: "codeAllowCloud"; visible: code.info.enabled === true; text: "Hosted models and models on other computers may read it"; checked: code.info.allowCloud === true; enabled: !writer.busy; onClicked: code.configure({ allowCloud: checked }) }
     CText { objectName: "codeOffered"; visible: code.info.enabled === true && !!code.info.offered; text: code.info.offered || ""; color: Theme.muted; font.pixelSize: Theme.caption; Layout.fillWidth: true }

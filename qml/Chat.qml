@@ -914,7 +914,8 @@ Item {
                 objectName:"referenceChip_"+index
                 width:Math.min(chipLabel.implicitWidth+2*Theme.minimumTarget+Theme.compactHeight,Theme.menuMaxHeight);height:Theme.compactHeight;radius:Theme.radiusChip;color:Theme.surface;border.color:Theme.border
                 Accessible.role:Accessible.StaticText;Accessible.name:"Reference "+modelData.label
-                CButton { objectName:"referenceKeep_"+parent.index;anchors.right:parent.right;anchors.rightMargin:Theme.compactHeight;anchors.verticalCenter:parent.verticalCenter;iconName:"star";quiet:true;implicitWidth:Theme.compactHeight;implicitHeight:Theme.compactHeight;help:"Keep for every message here";Accessible.name:help
+                CButton { objectName:"referenceShow_"+parent.index;visible:parent.modelData.kind==="mc_evidence";anchors.right:parent.right;anchors.rightMargin:Theme.compactHeight;anchors.verticalCenter:parent.verticalCenter;iconName:"search";quiet:true;implicitWidth:Theme.compactHeight;implicitHeight:Theme.compactHeight;help:"Show what this adds to the message";Accessible.name:help;onClicked:evidenceDialog.show(parent.modelData) }
+                CButton { objectName:"referenceKeep_"+parent.index;visible:parent.modelData.kind!=="mc_evidence";anchors.right:parent.right;anchors.rightMargin:Theme.compactHeight;anchors.verticalCenter:parent.verticalCenter;iconName:"star";quiet:true;implicitWidth:Theme.compactHeight;implicitHeight:Theme.compactHeight;help:"Keep for every message here";Accessible.name:help
                     onClicked:referenceRpc.call("references.keep",{sessionId:App.selectedId,ref:parent.modelData},value=>{if(value.error){chat.referenceError=String(value.error.message||value.error);return}WorkbenchState.setReferences(App.selectedId,chat.references.filter((r,i)=>i!==parent.index));App.notify("Kept for every message here. Change it in Context.")}) }
                 CIcon { x: Theme.space2;anchors.verticalCenter:parent.verticalCenter;width:Theme.iconSmall;height:Theme.iconSmall;name:modelData.kind==="folder"?"projects":modelData.kind==="artifact"?"image":modelData.kind==="collection"?"memory":modelData.kind==="conversation"?"chat":"file" }
                 Text { id:chipLabel;x:Theme.labelIndent;anchors.verticalCenter:parent.verticalCenter;width:parent.width-x-Theme.labelIndent-Theme.compactHeight;text:"@"+parent.modelData.label;elide:Text.ElideMiddle;color:Theme.text;font.family:Theme.font;font.pixelSize:Theme.caption }
@@ -922,6 +923,16 @@ Item {
                     onClicked:WorkbenchState.setReferences(App.selectedId,chat.references.filter((r,i)=>i!==parent.index)) }
             }
         }
+    }
+    // The attached Minecraft report as the model would receive it, with private text already removed.
+    CDialog {
+        id:evidenceDialog;objectName:"evidenceDialog";property var value:({});property string failure:""
+        function show(ref) { value=({});failure="";accessibleTitle=ref.label;open();referenceRpc.call("mc.evidence.preview",{sessionId:App.selectedId,id:ref.id},result=>{if(result.error)failure=String(result.error.message||result.error);else value=result}) }
+        CText { text:evidenceDialog.value.label||evidenceDialog.accessibleTitle;font.pixelSize:Theme.title;font.weight:Font.DemiBold }
+        CText { visible:!!evidenceDialog.value.policy;text:evidenceDialog.value.policy?.cloud?"May go to any model this conversation uses.":evidenceDialog.value.policy?.remote?"May go to models on this computer or your own servers.":"May only go to models on this computer.";color:Theme.muted;font.pixelSize:Theme.caption }
+        CText { visible:!!evidenceDialog.failure;text:evidenceDialog.failure;color:Theme.danger;font.pixelSize:Theme.secondary }
+        CText { objectName:"evidenceText";text:evidenceDialog.value.text||"";font.family:Theme.mono;font.pixelSize:Theme.caption;wrapMode:Text.WrapAnywhere }
+        CButton { text:"Close";Layout.fillWidth:true;onClicked:evidenceDialog.close() }
     }
     // What the references would add to the message, checked now and again when it is sent.
     CText { objectName:"referencePreview";visible:chat.references.length>0&&!!chat.referencePreview;Layout.fillWidth:true;font.pixelSize:Theme.caption
