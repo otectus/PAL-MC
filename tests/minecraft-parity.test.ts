@@ -5,9 +5,13 @@ import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Core } from '../broker/core.ts';
+import { isolation } from '../broker/execution/runner.ts';
 import { Store } from '../broker/store.ts';
 import { parityReportSchema } from '../broker/minecraft/types.ts';
 import { writeZipFile } from './fixtures/minecraft-zip.ts';
+
+/** Git state is only read inside a sandbox. Where none can be made, the report says so and claims nothing. */
+const gitReadable = (await isolation()).available;
 
 function makeTmp(prefix = 'pal-mc-parity-') {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -85,9 +89,14 @@ test('T-01 & T-06 & T-07: parity detects same_name_sha_mismatch, exact_match_ren
     // (b) Dirty git working tree after build -> mismatch_and_unbuilt_source
     writeFileSync(join(modDir, 'src/main/resources/extra.txt'), 'uncommitted change');
     const repDirty = await core.rpc('mc.parity', { modRoot: modDir, packRoot: packDir });
-    assert.equal(repDirty.verdict, 'mismatch_and_unbuilt_source');
-    assert.equal(repDirty.gitDirty, true);
-    assert.ok(repDirty.notes.some((n: string) => n.includes('uncommitted')));
+    if (gitReadable) {
+      assert.equal(repDirty.verdict, 'mismatch_and_unbuilt_source');
+      assert.equal(repDirty.gitDirty, true);
+      assert.ok(repDirty.notes.some((n: string) => n.includes('uncommitted')));
+    } else {
+      assert.equal(repDirty.verdict, 'same_name_sha_mismatch'); assert.ok(!repDirty.gitDirty);
+      assert.ok(repDirty.notes.some((n: string) => n.includes('Git state was not checked')), JSON.stringify(repDirty.notes));
+    }
 
     // (c) Exact match renamed (MCACorpses +1.20.1 vs -1.20.1 pattern)
     const modB = join(root, 'modB');
@@ -166,7 +175,7 @@ test('T-03 & T-13 (Holdout 1): branch switch flips Forge 1.20.1 -> NeoForge 1.21
 
     const repForge = await core.rpc('mc.parity', { modRoot: modDir, packRoot: packDir });
     assert.equal(repForge.verdict, 'exact_match');
-    assert.equal(repForge.gitBranch, 'main');
+    assert.equal(repForge.gitBranch, gitReadable ? 'main' : null);
     assert.equal(repForge.optionalDependencies?.length, 27);
     assert.equal(repForge.optionalDependencies?.find((d: any) => d.modId === 'optmod_1')?.optionalStatus, 'present');
     assert.equal(repForge.optionalDependencies?.find((d: any) => d.modId === 'townstead')?.optionalStatus, 'absent');
@@ -179,7 +188,7 @@ test('T-03 & T-13 (Holdout 1): branch switch flips Forge 1.20.1 -> NeoForge 1.21
     assert.equal(idNeo.javaVersion, 21);
 
     const repNeo = await core.rpc('mc.parity', { modRoot: modDir, packRoot: packDir });
-    assert.equal(repNeo.gitBranch, 'neoforge-1.21.1');
+    assert.equal(repNeo.gitBranch, gitReadable ? 'neoforge-1.21.1' : null);
     assert.equal(repNeo.optionalDependencies?.find((d: any) => d.modId === 'townstead')?.optionalStatus, 'absent');
   } finally {
     await core.close();

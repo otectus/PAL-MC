@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { Core } from '../broker/core.ts';
 import { Store } from '../broker/store.ts';
@@ -19,49 +21,8 @@ test('T-12 (W-Large 425-JAR benchmark): cold <4.0s, warm p95 <0.5s, 1-JAR update
   const modDir = join(root, 'target-mod');
   const packDir = join(root, 'w-large-pack');
 
-  mkdirSync(join(modDir, 'src/main/resources/META-INF'), { recursive: true });
-  mkdirSync(join(modDir, 'build/libs'), { recursive: true });
-  mkdirSync(join(packDir, 'mods'), { recursive: true });
-  mkdirSync(join(packDir, 'resourcepacks'), { recursive: true });
-  mkdirSync(join(packDir, 'logs'), { recursive: true });
-
-  writeFileSync(join(modDir, 'build.gradle'), `plugins { id 'net.minecraftforge.gradle' }\n`);
-  writeFileSync(join(modDir, 'gradle.properties'), `minecraft_version=1.20.1\nforge_version=47.3.0\nmod_id=runictarget\nmod_version=1.0.0\n`);
-  writeFileSync(join(modDir, 'src/main/resources/META-INF/mods.toml'), `[[mods]]\nmodId="runictarget"\nversion="1.0.0"\n`);
-  writeFileSync(join(packDir, 'minecraftinstance.json'), JSON.stringify({
-    name: 'W-Large Synthetic Pack (425 JARs)',
-    gameVersion: '1.20.1',
-    baseModLoader: { name: 'forge-47.3.0' },
-  }));
-  writeFileSync(join(packDir, 'options.txt'), `resourcePacks:["vanilla","mod_resources","file/override.zip"]\n`);
-  writeFileSync(join(packDir, 'logs/latest.log'), '[main/INFO] Loaded mod runictarget@1.0.0\n');
-
-  // Target built JAR vs installed JAR (same name, different SHA)
-  writeZipFile(join(modDir, 'build/libs/runictarget-1.0.0.jar'), [
-    { name: 'META-INF/mods.toml', content: `[[mods]]\nmodId="runictarget"\nversion="1.0.0"\n` },
-    { name: 'data/runictarget/loot_tables/bags/druid.json', content: JSON.stringify({ pools: [{ rolls: 1 }] }) },
-  ]);
-
-  // 425 valid mod JARs inside packDir/mods/
-  for (let i = 0; i < 425; i++) {
-    const id = i === 0 ? 'runictarget' : `synthetic_mod_${i}`;
-    const entries = [
-      { name: 'META-INF/MANIFEST.MF', content: `Manifest-Version: 1.0\nImplementation-Version: 1.0.${i % 10}\n` },
-      { name: 'META-INF/mods.toml', content: `[[mods]]\nmodId="${id}"\nversion="\${file.jarVersion}"\ndisplayName="${id}"\n` },
-      { name: `data/${id}/recipes/item_${i}.json`, content: JSON.stringify({ type: 'minecraft:crafting_shapeless', idx: i }) },
-      { name: `assets/${id}/lang/en_us.json`, content: JSON.stringify({ [`item.${id}.sample`]: `Sample ${i}` }) },
-    ];
-    if (i === 0) {
-      entries.push({ name: 'data/runictarget/loot_tables/bags/druid.json', content: JSON.stringify({ pools: [{ rolls: 2 }] }) });
-      entries.push({ name: 'builtin_packs/lutum/pack.mcmeta', content: JSON.stringify({ pack: { pack_format: 15, description: 'Lutum' } }) });
-      entries.push({ name: 'builtin_packs/lutum/data/runictarget/loot_tables/bags/druid.json', content: JSON.stringify({ pools: [{ rolls: 3 }] }) });
-    }
-    writeZipFile(join(packDir, 'mods', `${id}-1.0.0.jar`), entries);
-  }
-  writeZipFile(join(packDir, 'resourcepacks/override.zip'), [
-    { name: 'pack.mcmeta', content: JSON.stringify({ pack: { pack_format: 15, description: 'Override' } }) },
-    { name: 'assets/runictarget/lang/en_us.json', content: JSON.stringify({ 'item.runictarget.sample': 'Overridden' }) },
-  ]);
+  // Made in a process of its own, so that the memory measured below is PAL's and not that of writing 425 archives.
+  execFileSync(process.execPath, [fileURLToPath(new URL('./fixtures/minecraft-large-pack.ts', import.meta.url)), modDir, packDir]);
 
   const store = new Store(stateDir);
   const core = new Core(store);

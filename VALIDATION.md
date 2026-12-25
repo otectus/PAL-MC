@@ -16,7 +16,7 @@ The 69 findings (`PAL-001`–`PAL-069`) and nine workstreams (`MC-01`–`MC-09`)
 | Cases the audit observed, run through the old and the new broker | Old: a different installed mod was an `exact_match`, a failed mod counted as loaded, an archive had no layers, a NeoForge project was `mixed`, a numeric version was `verified`. New: `not_installed`, `failed`, one layer, `neoforge`, `partial`. |
 | Real Gradle builds through PAL's own run path, on disposable copies with network allowed | Forge 1.20.1 (Java 17): passed, 103 project tests, 28 s. NeoForge 1.21.1 (Java 21): passed, 1,196 tests, 45 s. NeoForge 26.1.2 (Java 25): passed, 227 tests, 34 s. Without network, a build whose files are not cached ends as `missing_dependency` or `failed` with the reason. |
 
-**Performance** (`tests/minecraft-perf.test.ts`, one run):
+**Performance** (`tests/minecraft-perf.test.ts`, one run; the archives are written by another process, so the memory is PAL's own):
 
 | | 425 JARs | 160 JARs with 192,000 files |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ The 69 findings (`PAL-001`–`PAL-069`) and nine workstreams (`MC-01`–`MC-09`)
 | Repeated, 95th percentile | 16 ms | 15 ms |
 | Resource lookup | 17 ms | 32 ms |
 | Worker heap | 13 MiB | 186 MiB |
-| Process memory | 245 MiB | 648 MiB |
+| Process memory | 236 MiB | 648 MiB |
 | Index | 4.7 MiB | 13.9 MiB |
 
 On a real instance with 613 mods the question about a quest took 10.4 seconds the first time, about 530 MB of memory and 28 MB of index.

@@ -128,7 +128,9 @@ test('damaged, rotated, repeated and cut-off files stay usable and say what is m
   write('logs/2026-12-23-2.log.gz', Buffer.from('not gzip'), '09:00:00'); assert.equal((await triage({ file: 'logs/2026-12-23-2.log.gz' })).verdict, 'unreadable');
   // Rotation while reading: the old file moves away and a new one takes its name.
   const big = join(root, 'logs/latest.log'); writeFileSync(big, launch('10:00:00') + '\n' + (line('10:00:01', 'INFO', 'x'.repeat(200)) + '\n').repeat(40_000)); const opened = await ConfinedRoot.open(await scopeOf(root));
-  try { const reading = readLogDocument(opened, 'logs/latest.log'); await new Promise(resolve => setTimeout(resolve, 1)); renameSync(big, big + '.old'); writeFileSync(big, 'new\n'); assert.ok((await reading).document.limitations.some(text => /rotated or replaced/.test(text))); } finally { await opened.close(); }
+  try { const locate = opened.locate.bind(opened); let turned = false;
+    opened.locate = async (rel, signal) => { const found = await locate(rel, signal); if (!turned) { turned = true; renameSync(big, big + '.old'); writeFileSync(big, 'new\n'); } return found; };
+    assert.ok((await readLogDocument(opened, 'logs/latest.log')).document.limitations.some(text => /rotated or replaced/.test(text))); } finally { await opened.close(); }
   appendFileSync(big, ''); assert.equal(readFileSync(big, 'utf8'), 'new\n');
 });
 

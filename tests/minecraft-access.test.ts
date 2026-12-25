@@ -9,6 +9,7 @@ import { gitState, parseStatus } from '../broker/minecraft/git.ts';
 import { redactRemote, redactText } from '../broker/minecraft/redact.ts';
 import { mcpMinecraftToolDefinitions, minecraftTools } from '../broker/minecraft/tools.ts';
 import { minecraftFixture, forgeJar, forgeProject, instance, put } from './fixtures/minecraft-project.ts';
+import { skipWithoutHelper } from './fixtures/workbench.ts';
 
 const cloud = { remote: true, cloud: true }, local = { remote: false, cloud: false }, server = { remote: true, cloud: false };
 const setup = (t: any) => {
@@ -20,7 +21,7 @@ const setup = (t: any) => {
 const run = (f: ReturnType<typeof setup>, id: string, name: string, args: object = {}) => f.mc.runTool(id, name, args);
 const code = (value: any) => value.ok ? 'ok' : value.denied.code;
 
-for (const order of ['root first', 'link first'] as const) test(`PAL-002: the strictest permission wins, ${order}`, async t => {
+for (const order of ['root first', 'link first'] as const) test(`PAL-002: the strictest permission wins, ${order}`, { skip: skipWithoutHelper }, async t => {
   const f = setup(t), session = f.session(f.mod), parent = realpathSync(f.at('packs'));
   const root = () => f.core.workbench.roots.add(session.id, parent, { destinations: cloud }), link = () => f.mc.addLink({ sourceCwd: f.mod, targetPath: f.pack, policy: local });
   if (order === 'root first') { await root(); await link(); } else { await link(); await root(); }
@@ -31,7 +32,7 @@ for (const order of ['root first', 'link first'] as const) test(`PAL-002: the st
   // Reading the parent leaves the stricter folder out rather than reading through it.
   assert.equal(code(await run(f, session.id, 'mc_inspect_target', { path: parent })), 'ok');
 });
-test('PAL-002: a replaced link refuses even when a folder above it would allow the read', async t => {
+test('PAL-002: a replaced link refuses even when a folder above it would allow the read', { skip: skipWithoutHelper }, async t => {
   const f = setup(t), session = f.session(f.mod); await f.core.workbench.roots.add(session.id, realpathSync(f.at('packs')), { destinations: cloud }); await f.mc.addLink({ sourceCwd: f.mod, targetPath: f.pack, policy: cloud });
   assert.equal(code(await run(f, session.id, 'mc_inspect_target', { path: f.pack })), 'ok');
   renameSync(f.pack, f.at('moved')); put(f.pack, { 'mods/.keep': '' }); assert.equal(code(await run(f, session.id, 'mc_inspect_target', { path: f.pack })), 'LINK_UNAVAILABLE');
