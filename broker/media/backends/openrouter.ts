@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import sharp from '../../sharp.ts';
 import { capability } from '../../tools/contracts.ts';
 import { responseJson } from '../../provider-http.ts';
 import { BackendRefusal, type BackendContext, type ImageCapabilities, type ImageEvent, type ImageRequest, type ResolvedInputs, type ValidatedImageRequest } from '../contracts.ts';

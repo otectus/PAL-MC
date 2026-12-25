@@ -6,7 +6,7 @@
  * Coordinates are in the base image's pixels after EXIF orientation is applied; the editor maps pointer
  * positions to those pixels before it sends anything.
  */
-import sharp from 'sharp';
+import sharp from '../sharp.ts';
 import { artifactLimits } from '../artifacts/store.ts';
 
 export type TransformStep =

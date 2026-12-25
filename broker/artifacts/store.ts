@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { open, readFile, rename, rm, stat, link, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import sharp from 'sharp';
+import sharp from '../sharp.ts';
 import { privateDir } from '../paths.ts';
 import type { Store } from '../store.ts';
 import { localOnly, strictest, type ArtifactRef, type DestinationPolicy } from '../tools/contracts.ts';

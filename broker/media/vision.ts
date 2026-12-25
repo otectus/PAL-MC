@@ -12,7 +12,7 @@ import { apiProviders, providerIds, type ApiProvider } from '../provider-catalog
  * recorded) and the question; never the conversation, other files or credentials.
  */
 import { spawn } from 'node:child_process';
-import sharp from 'sharp';
+import sharp from '../sharp.ts';
 import type { Core } from '../core.ts';
 import type { ArtifactStore, ArtifactVersion } from '../artifacts/store.ts';
 import { isApiProvider } from '../provider-catalog.ts';

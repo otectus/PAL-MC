@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, realpath, stat, writeFile, unlink } from 'node:fs/promises';
 import { unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import sharp from 'sharp';
+import sharp from './sharp.ts';
 import { privateDir } from './paths.ts';
 import type { Store } from './store.ts';
 import type { Attachment } from './types.ts';

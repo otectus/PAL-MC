@@ -15,7 +15,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import sharp from 'sharp';
+import sharp from '../sharp.ts';
 import { remoteError } from '../execution.ts';
 import type { Router } from './router.ts';
 import type { Device } from './store.ts';

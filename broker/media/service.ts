@@ -26,7 +26,7 @@ import { analyzeWorkflow, ComfyImages, type ComfyWorkflow } from './backends/com
 import { verifyImage } from './download.ts';
 import { changedOutside, inspect, normalizeMask, protectOutside } from './transforms.ts';
 import { ExtensionSecrets } from '../extensions.ts';
-import sharp from 'sharp';
+import sharp from '../sharp.ts';
 import { ImageCandidateStore, type UnprotectedCandidate } from './candidates.ts';
 import { ImageRecipeStore, type ImageRecipeDraft, type ImageRecipeV1, type WorkflowDependencyCheck } from './recipes.ts';
 import { parsePortableRecipe, portableDigest, portableRecipeLimits, type PortableImageRecipeV1, type PortableInput } from './portable-recipes.ts';

@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import sharp from 'sharp';
+import sharp from './sharp.ts';
 import { z } from 'zod';
 import { ApiAdapter, apiGet } from './api-providers.ts';
 import { limitedControlled } from './authority.ts';

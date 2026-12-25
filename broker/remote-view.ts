@@ -13,7 +13,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
-import sharp from 'sharp';
+import sharp from './sharp.ts';
 import type { Core } from './core.ts';
 import { remoteError } from './execution.ts';
 

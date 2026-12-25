@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, unlink, stat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import sharp from 'sharp';
+import sharp from '../sharp.ts';
 import { privateDir } from '../paths.ts';
 import { remoteError } from '../execution.ts';
 import { bytesDigest } from './crypto.ts';

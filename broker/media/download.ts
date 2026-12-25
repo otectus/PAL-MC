@@ -7,7 +7,7 @@
  */
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import sharp from 'sharp';
+import sharp from '../sharp.ts';
 import { publicAddress } from '../web.ts';
 
 export const downloadLimits = { bytes: 50 * 1024 * 1024, redirects: 3, pixels: 64_000_000, timeoutMs: 120_000 };

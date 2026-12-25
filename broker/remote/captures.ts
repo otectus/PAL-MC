@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, unlink } from 'node:fs/promises';
-import sharp from 'sharp';
+import sharp from '../sharp.ts';
 import { captureDisplay, captureInSatty } from '../desktop.ts';
 import { remoteError } from '../execution.ts';
 import { bytesDigest } from './crypto.ts';
