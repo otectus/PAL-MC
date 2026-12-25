@@ -1,8 +1,15 @@
+/**
+ * Writes protocol/mobile/v1/client.schema.json from the gateway's own schemas, or with `--check` fails when it, or
+ * CONTRACT.json, no longer matches them. `--in FOLDER` checks another copy of the two files.
+ */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { helloSchema, pairResponseSchema, requestSchema, methods, mutations, needsProof, protocolFeatures } from '../broker/remote/schemas.ts';
 
-const contractPath = new URL('../protocol/mobile/v1/CONTRACT.json', import.meta.url);
+const at = process.argv.indexOf('--in'), folder = at > 0 ? pathToFileURL(resolve(process.argv[at + 1]) + '/') : new URL('../protocol/mobile/v1/', import.meta.url);
+const contractPath = new URL('CONTRACT.json', folder);
 const contract = JSON.parse(readFileSync(contractPath, 'utf8'));
 const drift = {
   undocumented: Object.keys(methods).filter(m => !(m in contract.operations)),
@@ -48,7 +55,7 @@ const schema = {
     ...requests,
   ],
 };
-const output = JSON.stringify(schema, null, 2) + '\n', path = new URL('../protocol/mobile/v1/client.schema.json', import.meta.url);
+const output = JSON.stringify(schema, null, 2) + '\n', path = new URL('client.schema.json', folder);
 if (process.argv.includes('--check')) {
   if (readFileSync(path, 'utf8') !== output) throw new Error('Mobile JSON Schema is stale. Run node tools/mobile-contract.ts.');
 } else {

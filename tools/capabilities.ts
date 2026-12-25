@@ -1,0 +1,73 @@
+/**
+ * Writes docs/CAPABILITIES.md: what can really be reached in this edition, read from the code that offers it.
+ *
+ *   node tools/capabilities.ts          write the file
+ *   node tools/capabilities.ts --check  fail when it no longer matches
+ *
+ * Workbench panes come from qml/Workbench.qml, settings from qml/SettingsCatalog.js, phone operations from the
+ * gateway's own table, and Minecraft checks from the broker's catalog. The table below only says which belong together;
+ * a pane, a phone operation or a check that nothing here names stops the script.
+ */
+import { readFileSync, writeFileSync } from 'node:fs';
+import { minecraftToolNames, minecraftTools, gradleRunTool } from '../broker/minecraft/tools.ts';
+import { methods, operationDescriptors } from '../broker/remote/schemas.ts';
+
+const read = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const panes = [...read('qml/Workbench.qml').matchAll(/\{ id: "([a-z]+)", label: "([A-Za-z]+)"/g)].map(match => match[2]);
+const settings: { id: string; label: string; settings: { label: string }[] }[] = new Function(read('qml/SettingsCatalog.js').replace(/^\.pragma.*$/m, '').replace(/^function [\s\S]*$/m, '') + '\nreturn categories')();
+if (panes.length < 5 || settings.length < 5) throw new Error('The panes or settings could not be read');
+
+type Area = { name: string; panes?: string[]; desktop?: string; phone: string[] };
+const areas: Area[] = [
+  { name: 'Conversations', desktop: 'Chat, the session list, Ctrl+K', phone: ['sync', 'sessions', 'projects', 'drafts', 'messages', 'time', 'commands', 'attachments', 'providers', 'owner.sessions', 'owner.folders', 'activity', 'client', 'devices', 'wake'] },
+  { name: 'Approvals and permissions', desktop: 'Approval cards, Permission Center', phone: ['approvals', 'permissions', 'owner.permissions', 'owner.power', 'owner.access', 'owner.devices', 'owner.profile'] },
+  { name: 'Files and reviewed changes', panes: ['Files', 'Preview', 'Changes'], phone: ['workbench.roots', 'workbench.addRoot', 'workbench.conversationRoot', 'workbench.updateRoot', 'workbench.removeRoot', 'workbench.grantEdits', 'workbench.revokeGrant', 'workbench.browse', 'workbench.files', 'workbench.changes', 'workbench.references', 'transfers'] },
+  { name: 'Images and conversation files', panes: ['Images'], phone: ['workbench.artifacts', 'workbench.images', 'owner.providerInference', 'owner.originalFiles'] },
+  { name: 'Runs and Code Lab', panes: ['Runs'], phone: ['workbench.operations', 'workbench.codelab', 'workbench.commands', 'owner.tables', 'owner.jobs'] },
+  { name: 'Terminal', panes: ['Terminal'], phone: ['terminal'] },
+  { name: 'Project shelf', panes: ['Shelf'], phone: ['workbench.shelf'] },
+  { name: 'Minecraft', panes: ['Minecraft'], phone: ['mc', 'owner.mc'] },
+  { name: 'Desktop control', desktop: 'Desktop page', phone: ['desktop', 'captures', 'timers', 'view'] },
+  { name: 'Workflows and recipes', desktop: 'Project workflows', phone: ['workflows', 'owner.recipes', 'owner.results', 'owner.projects', 'owner.workspace'] },
+  { name: 'Memory and collections', desktop: 'Memory review, Settings → Knowledge', phone: ['memory', 'owner.collections'] },
+  { name: 'Settings', desktop: 'Settings', phone: ['settings', 'owner.settings', 'owner.connections', 'owner.credentials', 'owner.extensions', 'owner.specialists', 'owner.setups', 'owner.customTools', 'owner.models', 'owner.usage', 'owner.skills', 'owner.providerBridge', 'owner.health', 'owner.backup'] },
+];
+const claimed = new Map<string, string>(), belongs = (method: string, prefix: string) => method === prefix || method.startsWith(prefix + '.');
+for (const method of Object.keys(methods)) { const area = areas.filter(item => item.phone.some(prefix => belongs(method, prefix))); if (area.length !== 1) throw new Error(`${method} belongs to ${area.length ? area.map(item => item.name).join(' and ') : 'no area'}`); claimed.set(method, area[0].name); }
+for (const area of areas) for (const prefix of area.phone) if (!Object.keys(methods).some(method => belongs(method, prefix))) throw new Error(`${prefix} names no phone operation`);
+const named = areas.flatMap(area => area.panes || []); if ([...named].sort().join() !== [...panes].sort().join()) throw new Error(`Panes differ: ${panes.join(', ')} are offered, ${named.join(', ')} are described`);
+
+const limited = (method: string) => operationDescriptors[method].roles.includes('limited'), plural = (count: number) => count ? String(count) : '–';
+const rows = areas.map(area => { const own = [...claimed].filter(([, name]) => name === area.name).map(([method]) => method); return `| ${area.name} | ${area.panes ? 'Workbench → ' + area.panes.join(', ') : area.desktop} | ${plural(own.filter(limited).length)} | ${plural(own.length)} |`; });
+const cell = (text: string) => text.replaceAll('|', '\\|'), short = (name: string) => name.replace(/^mc_/, '').replaceAll('_', '-');
+const text = `# What this edition can do
+
+<!-- Generated by tools/capabilities.ts from the code that offers each thing. Edit that script, not this file. -->
+
+Only what can be reached is listed. A feature that an older document describes and this page does not is not part of PAL for Minecraft.
+
+## Where things are
+
+The numbers count the phone operations of each area: those a phone with limited access may use on the projects it was given, and all those a phone with full access may use.
+
+| Area | On the desktop | Phone, limited | Phone, full |
+| --- | --- | --- | --- |
+${rows.join('\n')}
+
+**Workbench panes:** ${panes.join(', ')}. The Minecraft pane is hidden while Minecraft tools are off.
+
+**Settings:** ${settings.map(item => item.label).join(', ')}.
+
+## Minecraft checks
+
+Every check only reads. The desktop pane, a phone, a conversation, an MCP client and \`pal-mc mc run\` all run the same ones, each under its own permissions. *Offered at once* means a conversation in a Minecraft project gets the tool from the start; the others are found through the tool catalog.
+
+| Check | Name for tools | Name for \`pal-mc mc run\` | Group | Offered at once |
+| --- | --- | --- | --- | --- |
+${[...minecraftTools.values()].map(tool => `| ${cell(tool.title)} | \`${tool.name}\` | \`${short(tool.name)}\` | ${tool.group || 'Inspect'} | ${minecraftToolNames.includes(tool.name) ? 'yes' : 'no'} |`).join('\n')}
+
+\`${gradleRunTool.name}\` (${gradleRunTool.title}) is not a check: it starts the project's own build in an isolated copy, and a person reviews every run. It has no command-line or phone form. Publishing a release exists on the desktop only.
+`;
+const target = new URL('../docs/CAPABILITIES.md', import.meta.url);
+if (process.argv.includes('--check')) { let kept = ''; try { kept = readFileSync(target, 'utf8'); } catch { /* Said below. */ } if (kept !== text) throw new Error('docs/CAPABILITIES.md is stale. Run node tools/capabilities.ts.'); }
+else writeFileSync(target, text);

@@ -7,6 +7,10 @@ case "${1:-}" in
     shift
     exec node "$root/broker/memory-cli.ts" "$@"
     ;;
+  mc)
+    shift
+    exec node "$root/broker/minecraft/cli.ts" "$@"
+    ;;
   terminal)
     shift
     exec node "$root/broker/terminal.ts" "$@"

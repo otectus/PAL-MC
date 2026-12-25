@@ -1,14 +1,15 @@
 name: PAL desktop checks
+# The phone app is part of the product and of this gate: only changes to documents alone run nothing.
 on:
   pull_request:
-    paths-ignore: ['mobile/**', 'docs/**', '**/*.md']
+    paths-ignore: ['docs/**', '**/*.md']
   push:
     branches: [main, master]
-    paths-ignore: ['mobile/**', 'docs/**', '**/*.md']
+    paths-ignore: ['docs/**', '**/*.md']
 permissions:
   contents: read
-# Four independent jobs, so a failure in one gate does not hide the results of the others; the final
-# `desktop` job fails unless all four succeeded. Container jobs install packages as root, then every
+# Independent jobs, so a failure in one gate does not hide the results of the others; the final
+# `desktop` job fails unless every one of them succeeded. Container jobs install packages as root, then every
 # build and test step runs as an ordinary user (tools/ci-user.sh): root ignores the file permission
 # bits that the backup and private-directory checks depend on. Each job writes into its own report
 # directory so stale XML cannot satisfy a gate. Reports are uploaded and summarized even when a step
@@ -89,13 +90,15 @@ jobs:
           }
           EOF
           node "$RUNNER_TEMP/check-audit.mjs" --self-test
-          mkdir -p reports-broker
+          tools/ci-user.sh run mkdir -p reports-broker
           tools/ci-user.sh run npm audit --omit=dev --json > "$RUNNER_TEMP/audit-prod.json" || true
           tools/ci-user.sh run npm audit --json > "$RUNNER_TEMP/audit-full.json" || true
           node "$RUNNER_TEMP/check-audit.mjs" "$RUNNER_TEMP/audit-prod.json" "$RUNNER_TEMP/audit-full.json"
       - name: Verify the SoX runtime used by speech tests
         run: tools/ci-user.sh run sox --version
       - run: tools/ci-user.sh run npm run typecheck
+      - name: The phone protocol matches the gateway and its generated schema
+        run: tools/ci-user.sh run node tools/mobile-contract.ts --check
       - name: Build the Node-API modules the tests load
         run: tools/ci-user.sh run tools/build-node-addons.sh
       - name: Node tests (npm test, with a JUnit report)
@@ -132,7 +135,7 @@ jobs:
       - name: Native and QML component tests
         # The GPU check inherits this private X display; software checks select offscreen explicitly.
         run: |
-          mkdir -p reports-native
+          tools/ci-user.sh run mkdir -p reports-native
           tools/ci-user.sh run xvfb-run -a ctest --test-dir build --output-on-failure --output-junit "$GITHUB_WORKSPACE/reports-native/ctest.xml"
       - name: Validate non-empty native CTest report
         run: node tools/ci-test-report.mjs --validate --require-xml reports-native/ctest.xml
@@ -178,7 +181,7 @@ jobs:
         # the report lists each of those skips. The workspace expression names the host path in a
         # container job, so the path is set here.
         run: |
-          mkdir -p reports-interface
+          tools/ci-user.sh run mkdir -p reports-interface
           export QT_QPA_PLATFORM="offscreen:configfile=$GITHUB_WORKSPACE/tests/fixtures/offscreen-scales.json"
           tools/ci-user.sh run ./build/pal-ui-check -functions > "$RUNNER_TEMP/ui-functions"
           mapfile -t slots < <(sed -n 's/()$//p' "$RUNNER_TEMP/ui-functions" | grep -Ev '^(review|captureViews)$')
@@ -196,11 +199,49 @@ jobs:
           path: reports-interface/
           if-no-files-found: warn
           retention-days: 14
+  mobile:
+    name: Phone app and protocol
+    # Runs for every code change: the phone's requests are checked against broker schemas, so a broker change can
+    # break the phone without touching it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .node-version
+      - run: npm ci --ignore-scripts
+      - name: The phone protocol matches the gateway and its generated schema
+        run: node tools/mobile-contract.ts --check
+      - name: Unit tests and builds of the phone app
+        # The runner brings Java 17 and the Android SDK with its licenses accepted; the Android plugin adds the
+        # platform and build tools the project names.
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          cd mobile/android
+          ./gradlew --no-daemon --console=plain :core:protocol:test :core:data:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDev
+      - name: Collect the test reports
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p reports-mobile
+          find mobile/android -path '*/build/test-results/*' -name '*.xml' -exec cp -t reports-mobile {} +
+      - name: Validate non-empty phone test reports
+        run: node tools/ci-test-report.mjs --validate --require-xml reports-mobile
+      - name: Test report
+        if: ${{ !cancelled() }}
+        run: node tools/ci-test-report.mjs reports-mobile >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: phone-reports
+          path: reports-mobile/
+          if-no-files-found: warn
+          retention-days: 14
   desktop:
     # The single required result: every gate above must have succeeded.
     name: PAL desktop checks
     if: ${{ always() }}
-    needs: [broker, native, interface]
+    needs: [broker, native, interface, mobile]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -209,6 +250,7 @@ jobs:
           BROKER: ${{ needs.broker.result }}
           NATIVE: ${{ needs.native.result }}
           INTERFACE: ${{ needs.interface.result }}
+          MOBILE: ${{ needs.mobile.result }}
         run: |
-          echo "broker=$BROKER native=$NATIVE interface=$INTERFACE"
-          test "$BROKER" = success && test "$NATIVE" = success && test "$INTERFACE" = success
+          echo "broker=$BROKER native=$NATIVE interface=$INTERFACE mobile=$MOBILE"
+          test "$BROKER" = success && test "$NATIVE" = success && test "$INTERFACE" = success && test "$MOBILE" = success
