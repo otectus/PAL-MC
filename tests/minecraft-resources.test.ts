@@ -62,11 +62,13 @@ test('T-02 (a, b, c, d): override vs merge tags (replace:false/true), builtin_pa
     });
     resourceResolutionSchema.parse(resLoot);
     assert.equal(resLoot.semantics, 'override');
-    assert.equal(resLoot.orderSource, 'pack_default');
-    assert.equal(resLoot.winner?.sourceKind, 'builtin_pack');
-    assert.equal(resLoot.winner?.sourceName, 'lutum');
+    // The mod may offer its embedded pack, but nothing here shows that it is switched on. A TOP position in the
+    // code says where it would stand, not that it stands there, so no copy is declared the winner (PAL-009, PAL-010).
+    assert.equal(resLoot.winner, null);
     assert.equal(resLoot.layers.length, 2);
-    assert.equal(resLoot.confidence, 'partial_static');
+    assert.equal(resLoot.layers.find((l: any) => l.sourceKind === 'builtin_pack')?.state, 'indeterminate');
+    assert.equal(resLoot.layers.find((l: any) => l.sourceKind === 'mod_jar')?.state, 'active');
+    assert.equal(resLoot.confidence, 'unknown');
     assert.ok(resLoot.programmaticHooks.some((h: any) => h.kind === 'AddPackFindersEvent'));
     assert.ok(resLoot.programmaticHooks.some((h: any) => h.kind === 'DynamicNormalizer'));
     assert.ok(resLoot.runtimeCheckHint && resLoot.runtimeCheckHint.includes('/reload'));
@@ -78,7 +80,9 @@ test('T-02 (a, b, c, d): override vs merge tags (replace:false/true), builtin_pa
     });
     assert.equal(resTagMerge.isTag, true);
     assert.equal(resTagMerge.semantics, 'merge');
-    assert.deepEqual(resTagMerge.mergedTagValues, ['runic:oak_totem', 'runic:birch_totem']);
+    // Values an unconfirmed pack would add are not part of a merged answer; they stay visible on its layer.
+    assert.equal(resTagMerge.mergedTagValues, null);
+    assert.deepEqual(resTagMerge.layers.map((l: any) => [l.state, l.tagValues]).sort(), [['active', ['runic:oak_totem']], ['indeterminate', ['runic:birch_totem']]]);
 
     // (b2): replacing tag (`replace: true`)
     const resTagReplace = await core.rpc('mc.resolveResource', {
@@ -86,7 +90,7 @@ test('T-02 (a, b, c, d): override vs merge tags (replace:false/true), builtin_pa
       resourceId: 'data/minecraft/tags/items/starter_weapons.json',
     });
     assert.equal(resTagReplace.semantics, 'merge');
-    assert.deepEqual(resTagReplace.mergedTagValues, ['runic:druid_staff']);
+    assert.equal(resTagReplace.mergedTagValues, null);
 
     // Resource pack ordering via options.txt (pack-b.zip is listed after pack-a.zip -> wins!)
     const resLang = await core.rpc('mc.resolveResource', {

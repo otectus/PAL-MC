@@ -1,0 +1,11 @@
+{
+  "note": "Forge 1.20.1 events (forge-1.20.1-47.4.10) without a class of the same name in NeoForge 21.1.265, and what took their place. An empty list has no direct successor.",
+  "renamed": {
+    "TickEvent.PlayerTickEvent": ["PlayerTickEvent"], "TickEvent.ServerTickEvent": ["ServerTickEvent"], "TickEvent.LevelTickEvent": ["LevelTickEvent"], "TickEvent.ClientTickEvent": ["ClientTickEvent"], "TickEvent.RenderTickEvent": ["RenderFrameEvent"],
+    "LivingEvent.LivingTickEvent": ["EntityTickEvent"], "LivingAttackEvent": ["LivingIncomingDamageEvent", "EntityInvulnerabilityCheckEvent"], "LivingHurtEvent": ["LivingIncomingDamageEvent", "LivingDamageEvent"], "LivingDamageEvent": ["LivingDamageEvent"], "ShieldBlockEvent": ["LivingShieldBlockEvent"],
+    "EntityItemPickupEvent": ["ItemEntityPickupEvent"], "PlayerEvent.ItemPickupEvent": ["ItemEntityPickupEvent"], "MobSpawnEvent.FinalizeSpawn": ["FinalizeSpawnEvent"], "MobSpawnEvent.AllowDespawn": ["MobDespawnEvent"], "LivingPackSizeEvent": ["SpawnClusterSizeEvent"], "SpawnPlacementRegisterEvent": ["RegisterSpawnPlacementsEvent"],
+    "SaplingGrowTreeEvent": ["BlockGrowFeatureEvent"], "BlockEvent.CropGrowEvent": ["CropGrowEvent"], "BlockEvent.CreateFluidSourceEvent": ["CreateFluidSourceEvent"], "RegisterGuiOverlaysEvent": ["RegisterGuiLayersEvent"], "RenderGuiOverlayEvent": ["RenderGuiLayerEvent"], "TextureStitchEvent": ["TextureAtlasStitchedEvent"], "RegisterTextureAtlasSpriteLoadersEvent": ["RegisterSpriteSourceTypesEvent"],
+    "AttachCapabilitiesEvent": ["RegisterCapabilitiesEvent"], "PlayerSleepInBedEvent": ["CanPlayerSleepEvent"], "SleepingTimeCheckEvent": ["CanContinueSleepingEvent"], "SleepingLocationCheckEvent": ["CanContinueSleepingEvent"], "PotionColorCalculationEvent": ["EffectParticleModificationEvent"],
+    "MissingMappingsEvent": [], "LootingLevelEvent": [], "FillBucketEvent": [], "LivingMakeBrainEvent": [], "ZombieEvent.SummonAidEvent": [], "EntityEvent.EyeHeight": []
+  }
+}

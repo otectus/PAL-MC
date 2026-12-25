@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { generateKeyPairSync, randomBytes, randomUUID, createHash } from 'node:crypto';
-import { WebSocket } from 'ws';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Core } from '../broker/core.ts';
 import { Store } from '../broker/store.ts';
 import { MobileGateway } from '../broker/remote/server.ts';
@@ -12,6 +11,7 @@ import { DEFAULT_PORT, PAIRING_PREFIX, SUBPROTOCOL, digest, pairingUri, parsePai
 import { serviceType as mdnsServiceType, names as mdnsNames } from '../broker/remote/discovery.ts';
 import { wakeHint, readHint } from '../broker/remote/wake.ts';
 import { buildZipBuffer } from './fixtures/minecraft-zip.ts';
+import { connectAndAuth, makePhoneKeys } from './fixtures/phone.ts';
 
 function makeEnv() {
   const root = mkdtempSync(join(tmpdir(), 'pmc-mobile-test-'));
@@ -44,79 +44,6 @@ function makeEnv() {
   writeFileSync(join(packDir, 'resourcepacks/custom-pack/assets/runic/lang/en_us.json'), '{"item.runic.wand":"Pack Wand"}');
 
   return { root, stateDir, modDir, packDir, otherDir, cleanup: () => rmSync(root, { recursive: true, force: true }) };
-}
-
-function makePhoneKeys() {
-  const conn = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  const act = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  return {
-    connPriv: conn.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-    connPub: conn.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'),
-    actPriv: act.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-    actPub: act.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'),
-  };
-}
-
-async function connectAndAuth(url: string, desktopId: string, deviceId: string, keys: ReturnType<typeof makePhoneKeys>, features?: string[]) {
-  const ws = new WebSocket(url, [SUBPROTOCOL], { rejectUnauthorized: false });
-  await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  const queue: any[] = [];
-  const waiters: Array<(msg: any) => void> = [];
-  ws.on('message', (data, isBinary) => {
-    if (isBinary) return;
-    const msg = JSON.parse(String(data));
-    if (waiters.length) waiters.shift()!(msg); else queue.push(msg);
-  });
-  const next = () => queue.length ? Promise.resolve(queue.shift()!) : new Promise<any>(resolve => waiters.push(resolve));
-  const hello = { v: 1, type: 'hello', protocolMin: 0, protocolMax: 0, desktopId, deviceId, keyVersion: 1, clientNonce: randomBytes(32).toString('base64url'), appVersion: '0.1.0' };
-  ws.send(JSON.stringify(hello));
-  const challengeFrame = await next();
-  assert.equal(challengeFrame.type, 'auth.challenge');
-  const { v: _v, type: _t, ...challenge } = challengeFrame;
-  const authSig = signed(keys.connPriv, { domain: 'pmc.mobile.auth.v1', helloDigest: digest(hello), challenge, desktopId, deviceId, keyVersion: 1, epoch: challenge.epoch });
-  ws.send(JSON.stringify({ v: 1, type: 'auth', challengeId: challenge.challengeId, signature: authSig }));
-  const welcome = await next();
-  assert.equal(welcome.type, 'welcome');
-
-  const req = async (method: string, params: Record<string, unknown> = {}, opts: { commandId?: string; signAction?: boolean } = {}) => {
-    let proof: { challengeId: string; signature: string } | undefined;
-    const commandId = opts.commandId;
-    if (opts.signAction) {
-      assert.ok(commandId, 'signAction requires commandId');
-      const chId = randomUUID();
-      ws.send(JSON.stringify({ v: 1, type: 'request', id: chId, method: 'commands.challenge', params: { method, paramsDigest: digest(params), commandId } }));
-      let chResp: any;
-      do { chResp = await next(); } while (chResp.id !== chId);
-      assert.ok(chResp.result?.challengeId, JSON.stringify(chResp));
-      const sig = signed(keys.actPriv, {
-        domain: 'pmc.mobile.action.v1',
-        desktopId,
-        deviceId,
-        keyVersion: 1,
-        scopeVersion: welcome.scopeVersion,
-        epoch: welcome.epoch,
-        authSessionId: welcome.authSessionId,
-        challengeId: chResp.result.challengeId,
-        nonce: chResp.result.nonce,
-        method,
-        paramsDigest: digest(params),
-        commandId,
-      });
-      proof = { challengeId: chResp.result.challengeId, signature: sig };
-    }
-    const id = randomUUID();
-    ws.send(JSON.stringify({ v: 1, type: 'request', id, method, params, ...(commandId ? { commandId } : {}), ...(proof ? { proof } : {}) }));
-    for (;;) {
-      const msg = await next();
-      if (msg.type === 'response' && msg.id === id) return msg;
-    }
-  };
-
-  if (features) {
-    const featResp = await req('client.features', { features });
-    assert.ok(featResp.result, JSON.stringify(featResp));
-  }
-  return { ws, welcome, req };
 }
 
 test('PMC Mobile protocol identity is isolated from stock PAL', () => {

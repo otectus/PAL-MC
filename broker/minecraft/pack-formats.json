@@ -1,17 +1,31 @@
 {
-  "schema": 1,
+  "schema": 2,
   "versions": {
-    "1.19.2": { "resource": 9, "data": 10, "singularDataDirs": false },
-    "1.20.1": { "resource": 15, "data": 15, "singularDataDirs": false },
-    "1.20.4": { "resource": 22, "data": 26, "singularDataDirs": false },
-    "1.20.6": { "resource": 32, "data": 41, "singularDataDirs": false },
-    "1.21.1": { "resource": 34, "data": 48, "singularDataDirs": true },
-    "1.21.4": { "resource": 46, "data": 61, "singularDataDirs": true },
-    "1.21.5": { "resource": 55, "data": 71, "singularDataDirs": true },
-    "1.21.8": { "resource": 64, "data": 81, "singularDataDirs": true },
-    "1.21.11": { "resource": 75, "data": 94, "singularDataDirs": true },
-    "26.1": { "resource": 80, "data": 100, "singularDataDirs": true }
+    "1.16.5": {"resource": 6, "data": 6, "same": ["1.16.2", "1.16.3", "1.16.4"], "source": "minecraft.wiki/w/Pack_format"},
+    "1.17.1": {"resource": 7, "data": 7, "same": ["1.17"], "source": "minecraft.wiki/w/Pack_format"},
+    "1.18.1": {"resource": 8, "data": 8, "same": ["1.18"], "source": "minecraft.wiki/w/Pack_format"},
+    "1.18.2": {"resource": 8, "data": 9, "same": [], "source": "minecraft.wiki/w/Pack_format"},
+    "1.19.2": {"resource": 9, "data": 10, "same": ["1.19", "1.19.1"], "source": "minecraft.wiki/w/Pack_format"},
+    "1.19.3": {"resource": 12, "data": 10, "same": [], "source": "minecraft.wiki/w/Pack_format"},
+    "1.19.4": {"resource": 13, "data": 12, "same": [], "source": "minecraft.wiki/w/Pack_format"},
+    "1.20.1": {"resource": 15, "data": 15, "same": ["1.20"], "source": "version.json"},
+    "1.20.2": {"resource": 18, "data": 18, "same": [], "source": "minecraft.wiki/w/Pack_format"},
+    "1.20.4": {"resource": 22, "data": 26, "same": ["1.20.3"], "source": "minecraft.wiki/w/Pack_format"},
+    "1.20.6": {"resource": 32, "data": 41, "same": ["1.20.5"], "source": "minecraft.wiki/w/Pack_format"},
+    "1.21.1": {"resource": 34, "data": 48, "same": ["1.21"], "source": "version.json"},
+    "1.21.3": {"resource": 42, "data": 57, "same": ["1.21.2"], "source": "minecraft.wiki/w/Pack_format"},
+    "1.21.4": {"resource": 46, "data": 61, "same": [], "source": "minecraft.wiki/w/Pack_format"},
+    "1.21.5": {"resource": 55, "data": 71, "same": [], "source": "minecraft.wiki/w/Pack_format"},
+    "1.21.6": {"resource": 63, "data": 80, "same": [], "source": "minecraft.wiki/w/Pack_format"},
+    "1.21.8": {"resource": 64, "data": 81, "same": ["1.21.7"], "source": "minecraft.wiki/w/Pack_format"},
+    "1.21.10": {"resource": 69, "data": 88, "same": ["1.21.9"], "source": "minecraft.wiki/w/Pack_format"},
+    "1.21.11": {"resource": 75, "data": 94, "minor": [0, 1], "same": [], "source": "minecraft.wiki/w/Pack_format"},
+    "26.1.2": {"resource": 84, "data": 101, "minor": [0, 1], "same": ["26.1", "26.1.1"], "source": "version.json"},
+    "26.2": {"resource": 88, "data": 107, "minor": [0, 1], "same": [], "source": "version.json"},
+    "26.3": {"resource": 97, "data": 121, "minor": [1, 0], "same": [], "source": "minecraft.wiki/w/Pack_format"},
+    "26.4": {"resource": null, "data": 129, "same": [], "source": "minecraft.wiki/w/Pack_format"}
   },
+  "singularSince": "1.21",
   "dataDirAliases": [
     ["recipes", "recipe"],
     ["loot_tables", "loot_table"],
@@ -24,6 +38,7 @@
     ["tags/blocks", "tags/block"],
     ["tags/entity_types", "tags/entity_type"],
     ["tags/fluids", "tags/fluid"],
-    ["tags/game_events", "tags/game_event"]
+    ["tags/game_events", "tags/game_event"],
+    ["tags/functions", "tags/function"]
   ]
 }

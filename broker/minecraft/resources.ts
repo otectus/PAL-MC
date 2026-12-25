@@ -1,772 +1,251 @@
 /**
- * Effective Resource & Data Layer Resolver (WP-1.4 / R-04).
- *
- * Guarantees (PAL_Minecraft_Plan.md §3.5 & PAL_Minecraft_Verification.md T-02, T-11, T-13):
- *  - Resolves any Minecraft resource/data identifier across workspace sources, mod JARs,
- *    embedded `builtin_packs/*`, `resourcepacks/`, and `datapacks/` (including global/openloader).
- *  - Distinguishes full-file replacement (`semantics: 'override'`) from additive tag merging
- *    (`semantics: 'merge'`, honoring `"replace": true | false` across ordered layers).
- *  - Reads `options.txt` (`resourcePacks:[...]`) for resource pack order; NEVER fabricates a
- *    winner when order is unknown (`orderSource: 'unknown'`, `winner: null`, `confidence: 'unknown'`).
- *  - Rejects symlinks escaping pack root (`SYMLINK_ESCAPE` / skipped with warning).
- *  - Tolerates JSON5 / commented JSON (`syntaxNote: 'non_strict_json'`) without crashing.
- *  - Bounded static scan for programmatic resource hooks (`AddPackFindersEvent`,
- *    `SimpleJsonResourceReloadListener`, `Pack.Position`, `StarterPolicy` / dynamic normalizers),
- *    downgrading confidence to `'partial_static'` and providing a concrete `runtimeCheckHint`.
- *  - Checks `pack_format` compatibility and 1.20 plural vs 1.21+ singular datapack directories
- *    using declarative `pack-formats.json`.
+ * Which copies of a resource exist, which of them take part, and what follows from that. Activation is settled
+ * before order, and order before a winner: a copy whose pack is not known to be enabled, or two copies at the
+ * same position, leave the question open instead of being decided by the order they were found in. The source
+ * of a linked mod is shown as a preview and never counted among installed files.
  */
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { basename, extname, isAbsolute, join, relative } from 'node:path';
-import { detectMinecraftTarget, parsePackMcmeta } from './detect.ts';
-import type { JarDirScanner } from './parity.ts';
-import type {
-  ProgrammaticHook,
-  ResourceLayerEntry,
-  ResourceResolution,
-} from './types.ts';
-import { readZipEntries, readZipEntry, ZipSecurityError } from './zip-reader.ts';
+import { detectIn } from './detect.ts';
+import { parseJson, parseJsonAny, digestOf } from './content/parse.ts';
+import type { PackFormat, PackMeta } from './descriptors.ts';
+import { jarHooks, sourceHooks } from './hooks.ts';
+import type { JarIndex } from './index.ts';
+import { splitEntry } from './jars.ts';
+import { accepts, dataDirAliases, formatsFor, parseResourceQuery, singularData, type ParsedResourceQuery } from './locations.ts';
+import { readProject } from './modules.ts';
+import { FolderPack, packMeta, withZip, ZipPack, type PackSource } from './packs.ts';
+import { gameRootOf, loadsOn } from './parity.ts';
+import { ConfinedRoot, CoverageLog, ReadRefusal } from './reader.ts';
+import type { ProgrammaticHook, ResourceLayerEntry, ResourceResolution } from './types.ts';
+import { ZipSecurityError } from './zip-reader.ts';
+export { parseResourceQuery } from './locations.ts';
 
-type PackFormatsTable = {
-  schema: number;
-  versions: Record<string, { resource: number; data: number; singularDataDirs: boolean }>;
-  dataDirAliases: [string, string][];
-};
-
-const PACK_FORMATS: PackFormatsTable = JSON.parse(
-  readFileSync(new URL('./pack-formats.json', import.meta.url), 'utf8'),
-);
-
-const ASSET_PREFIXES = [
-  'textures/', 'models/', 'lang/', 'blockstates/', 'sounds/', 'sounds.json',
-  'shaders/', 'font/', 'particles/', 'atlases/', 'texts/', 'post_effect/', 'equipment/', 'items/',
-];
-
-const DATA_PREFIXES = [
-  'loot_tables/', 'loot_table/', 'recipes/', 'recipe/', 'tags/',
-  'advancements/', 'advancement/', 'predicates/', 'predicate/',
-  'item_modifiers/', 'item_modifier/', 'structures/', 'structure/',
-  'functions/', 'function/', 'worldgen/', 'dimension/', 'dimension_type/',
-  'damage_type/', 'enchantment/', 'trim_material/', 'trim_pattern/', 'banner_pattern/',
-];
-
-export type ParsedResourceQuery = {
-  domain: 'assets' | 'data';
-  namespace: string;
-  relPath: string;
-  normalizedPath: string;
-  candidatePaths: string[];
-  isTag: boolean;
-};
-
-export function parseResourceQuery(rawQuery: string, explicitDomain?: 'assets' | 'data'): ParsedResourceQuery {
-  let q = rawQuery.trim().replace(/^\/+/, '').replace(/\\/g, '/');
-  let isTag = false;
-  if (q.startsWith('#')) {
-    isTag = true;
-    q = q.slice(1);
-  }
-
-  let domain: 'assets' | 'data' | undefined = explicitDomain;
-  let namespace = 'minecraft';
-  let relPath = q;
-
-  const fullMatch = /^(assets|data)\/([a-z0-9_.-]+)\/(.+)$/.exec(q);
-  if (fullMatch) {
-    domain = domain || (fullMatch[1] as 'assets' | 'data');
-    namespace = fullMatch[2];
-    relPath = fullMatch[3];
-  } else if (q.includes(':')) {
-    const colon = q.indexOf(':');
-    namespace = q.slice(0, colon) || 'minecraft';
-    relPath = q.slice(colon + 1);
-    if (isTag && !relPath.startsWith('tags/')) {
-      relPath = `tags/${relPath}`;
-    }
-    if (isTag && !relPath.endsWith('.json')) {
-      relPath = `${relPath}.json`;
-    }
-  }
-
-  if (!domain) {
-    if (isTag || DATA_PREFIXES.some(p => relPath.startsWith(p))) domain = 'data';
-    else if (ASSET_PREFIXES.some(p => relPath.startsWith(p))) domain = 'assets';
-    else domain = 'data';
-  }
-
-  if (relPath.startsWith('tags/')) isTag = true;
-
-  const normalizedPath = `${domain}/${namespace}/${relPath}`;
-  const candidatePaths = new Set<string>([normalizedPath]);
-
-  // Expand 1.20 plural <-> 1.21+ singular datapack directory aliases
-  if (domain === 'data') {
-    for (const [plural, singular] of PACK_FORMATS.dataDirAliases) {
-      if (relPath.startsWith(`${plural}/`)) {
-        candidatePaths.add(`data/${namespace}/${singular}/${relPath.slice(plural.length + 1)}`);
-      } else if (relPath.startsWith(`${singular}/`)) {
-        candidatePaths.add(`data/${namespace}/${plural}/${relPath.slice(singular.length + 1)}`);
-      }
-    }
-  }
-
-  return {
-    domain,
-    namespace,
-    relPath,
-    normalizedPath,
-    candidatePaths: [...candidatePaths],
-    isTag,
-  };
-}
-
-function sha256Buffer(buf: Buffer): string {
-  return createHash('sha256').update(buf).digest('hex');
-}
-
-function parseJsonLenient(buf: Buffer, entryPath: string): {
-  parsed: any | null;
-  syntaxNote: 'strict_json' | 'non_strict_json' | 'non_json';
-} {
-  const ext = extname(entryPath).toLowerCase();
-  if (ext !== '.json' && ext !== '.json5' && ext !== '.mcmeta') {
-    return { parsed: null, syntaxNote: 'non_json' };
-  }
-  const text = buf.toString('utf8');
-  try {
-    return { parsed: JSON.parse(text), syntaxNote: 'strict_json' };
-  } catch {
-    try {
-      const stripped = text
-        .replace(/^\uFEFF/, '')
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/(^|[^:])\/\/.*$/gm, '$1')
-        .replace(/,\s*([}\]])/g, '$1');
-      return { parsed: JSON.parse(stripped), syntaxNote: 'non_strict_json' };
-    } catch {
-      return { parsed: null, syntaxNote: 'non_json' };
-    }
-  }
-}
-
-function extractTagFields(parsed: any): { replace: boolean | null; tagValues?: string[] } {
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { replace: null };
-  const replace = typeof parsed.replace === 'boolean' ? parsed.replace : false;
-  const values: string[] = [];
-  if (Array.isArray(parsed.values)) {
-    for (const item of parsed.values) {
-      if (typeof item === 'string') values.push(item);
-      else if (item && typeof item === 'object' && typeof item.id === 'string') {
-        values.push(item.required === false ? `${item.id}?` : item.id);
-      }
-    }
-  }
-  return { replace, tagValues: values };
-}
-
-/** Parses Minecraft `options.txt` `resourcePacks:[...]` line into ordered pack IDs (lowest -> highest priority). */
+/** `resourcePacks:[...]` from options.txt, lowest priority first. Null when the line is missing or malformed. */
 export function parseOptionsResourcePacks(content: string): string[] | null {
-  for (const rawLine of content.split(/\r?\n/)) {
-    if (!rawLine.startsWith('resourcePacks:')) continue;
-    const rawVal = rawLine.slice('resourcePacks:'.length).trim();
-    try {
-      const arr = JSON.parse(rawVal);
-      if (Array.isArray(arr) && arr.every(x => typeof x === 'string')) return arr;
-    } catch {}
+  for (const line of content.split(/\r?\n/)) if (line.startsWith('resourcePacks:')) {
+    const parsed = parseJson(line.slice('resourcePacks:'.length).trim());
+    return parsed.ok && Array.isArray(parsed.value) && parsed.value.every((item: unknown) => typeof item === 'string') ? parsed.value : null;
   }
   return null;
 }
 
-async function isConfinedRealPath(parentReal: string, candidate: string): Promise<string | null> {
-  try {
-    const resolved = await realpath(candidate);
-    const rel = relative(parentReal, resolved);
-    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return resolved;
-    return null;
-  } catch {
-    return null;
+type Layer = ResourceLayerEntry & { data?: any; format?: PackFormat | null };
+type Place = { kind: ResourceLayerEntry['sourceKind']; name: string; path: string; view: NonNullable<ResourceLayerEntry['view']>; state: NonNullable<ResourceLayerEntry['state']>; order: number | null; basis: string };
+const isText = (path: string) => /\.(?:json|json5|mcmeta)$/i.test(path);
+
+export type TagValue = { id: string; required: boolean };
+export function readTag(value: any): { replace: boolean; values: TagValue[]; problem: string | null } {
+  const bad = (problem: string) => ({ replace: false, values: [], problem });
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return bad('a tag must be an object');
+  if (value.replace !== undefined && typeof value.replace !== 'boolean') return bad('"replace" must be true or false');
+  if (!Array.isArray(value.values)) return bad(value.values === undefined ? '"values" is missing' : '"values" must be a list');
+  const values: TagValue[] = [];
+  for (const item of value.values) {
+    const id = typeof item === 'string' ? item : item && typeof item === 'object' && typeof item.id === 'string' ? item.id : null;
+    if (id === null || !/^#?(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+$/.test(id)) return bad(`"values" holds an entry that is not an id: ${JSON.stringify(item)?.slice(0, 80)}`);
+    values.push({ id, required: typeof item === 'string' || item.required !== false });
   }
+  return { replace: value.replace === true, values, problem: null };
 }
-
-async function readPackMcmetaDir(dirPath: string): Promise<number | null> {
-  try {
-    const text = await readFile(join(dirPath, 'pack.mcmeta'), 'utf8');
-    return parsePackMcmeta(text).packFormat;
-  } catch {
-    return null;
-  }
+function layerOf(place: Place, path: string, data: Buffer, query: ParsedResourceQuery, format: PackFormat | null): Layer {
+  const layer: Layer = { sourceKind: place.kind, state: place.state, view: place.view, basis: place.basis, sourceName: place.name, sourcePath: place.path, entryPath: path, orderIndex: place.order, enabled: place.state === 'active' ? true : place.state === 'disabled' ? false : null, sha256: digestOf(data), size: data.length, packFormat: format ? format.declared ?? format.min : null, format };
+  if (!isText(path)) return { ...layer, syntaxNote: 'non_json' };
+  const parsed = parseJsonAny(data.toString('utf8')), problem = parsed.diagnostics.find(item => item.severity === 'error');
+  if (!parsed.ok) return { ...layer, state: 'unreadable', syntaxNote: 'invalid_json', problem: `line ${problem?.line ?? 1}: ${problem?.message || 'not valid JSON'}`, ...(query.isTag ? { replace: null } : {}) };
+  layer.syntaxNote = parsed.relaxed ? 'non_strict_json' : 'strict_json'; layer.data = parsed.value;
+  if (query.isTag) { const tag = readTag(parsed.value); if (tag.problem) return { ...layer, state: 'unreadable', replace: null, problem: tag.problem }; layer.replace = tag.replace; layer.tagValues = tag.values.map(item => item.id + (item.required ? '' : '?')); }
+  if (/\/lang\/[^/]+\.json$/.test(path) && (!parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value))) return { ...layer, state: 'unreadable', problem: 'a language file must be an object' };
+  return layer;
 }
+const refused = (error: unknown): { code: string; message: string } => { if (error instanceof ReadRefusal || error instanceof ZipSecurityError) return error; throw error; };
 
-const HOOK_PATTERNS: { kind: ProgrammaticHook['kind']; regex: RegExp }[] = [
-  { kind: 'AddPackFindersEvent', regex: /\bAddPackFindersEvent\b/ },
-  { kind: 'SimpleJsonResourceReloadListener', regex: /\b(?:SimpleJsonResourceReloadListener|ResourceManagerReloadListener|PreparableReloadListener)\b/ },
-  { kind: 'PackPosition', regex: /\bPack(?:\$|\.)Position\.(?:TOP|BOTTOM)\b/ },
-  { kind: 'DynamicNormalizer', regex: /\b(?:StarterPolicy|ReloadableServerResources|normalizeResources|ResourceNormalizer)\b/ },
-];
-
-async function scanJavaSourceHooks(sourceRoot: string, signal?: AbortSignal): Promise<{ hooks: ProgrammaticHook[]; hasPackPositionTop: boolean }> {
-  const hooks: ProgrammaticHook[] = [];
-  let hasPackPositionTop = false;
-  const srcDir = join(sourceRoot, 'src');
-  if (!existsSync(srcDir)) return { hooks, hasPackPositionTop };
-
-  const queue: string[] = [srcDir];
-  let filesScanned = 0;
-  const maxFiles = 200;
-
-  while (queue.length > 0 && filesScanned < maxFiles && hooks.length < 12) {
-    signal?.throwIfAborted();
-    const dir = queue.shift()!;
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (filesScanned >= maxFiles || hooks.length >= 12) break;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (!entry.name.startsWith('.') && !['build', 'generated', 'test'].includes(entry.name)) {
-          queue.push(full);
-        }
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      const ext = extname(entry.name).toLowerCase();
-      if (ext !== '.java' && ext !== '.kt') continue;
-      filesScanned++;
-      try {
-        const st = await stat(full);
-        if (st.size > 512 * 1024) continue;
-        const text = await readFile(full, 'utf8');
-        const lines = text.split(/\r?\n/);
-        for (let i = 0; i < lines.length && hooks.length < 12; i++) {
-          const line = lines[i];
-          for (const { kind, regex } of HOOK_PATTERNS) {
-            if (regex.test(line)) {
-              if (kind === 'PackPosition' && /TOP/.test(line)) hasPackPositionTop = true;
-              hooks.push({
-                kind,
-                file: relative(sourceRoot, full),
-                line: i + 1,
-                snippet: line.trim().slice(0, 180),
-              });
-            }
-          }
-        }
-      } catch {}
-    }
-  }
-  return { hooks, hasPackPositionTop };
-}
-
-async function scanJarProgrammaticHooks(jarPath: string, signal?: AbortSignal): Promise<{ hooks: ProgrammaticHook[]; hasPackPositionTop: boolean }> {
-  const hooks: ProgrammaticHook[] = [];
-  let hasPackPositionTop = false;
-  try {
-    const { contents } = await readZipEntries(
-      jarPath,
-      entry =>
-        (entry.name.endsWith('.class') || entry.name.endsWith('.java')) &&
-        /(?:Pack|Reload|Policy|Listener|Resource|Bootstrap|Mod|Event)/i.test(entry.name),
-      { maxBytes: 128 * 1024, maxEntries: 32, signal },
-    );
-    for (const [entryName, buf] of contents) {
-      // Binary .class constant pools store UTF-8 class/method identifiers as ASCII substrings.
-      const text = buf.toString('latin1');
-      if (/AddPackFindersEvent/.test(text)) {
-        hooks.push({ kind: 'AddPackFindersEvent', file: `${basename(jarPath)}!/${entryName}`, line: 1, snippet: 'AddPackFindersEvent reference in archive bytecode/source' });
-      }
-      if (/SimpleJsonResourceReloadListener|ResourceManagerReloadListener/.test(text)) {
-        hooks.push({ kind: 'SimpleJsonResourceReloadListener', file: `${basename(jarPath)}!/${entryName}`, line: 1, snippet: 'Resource reload listener reference in archive' });
-      }
-      if (/Pack(?:\$|\.)Position/.test(text) && /\bTOP\b/.test(text)) {
-        hasPackPositionTop = true;
-        hooks.push({ kind: 'PackPosition', file: `${basename(jarPath)}!/${entryName}`, line: 1, snippet: 'Pack.Position.TOP reference in archive' });
-      }
-      if (/StarterPolicy|ReloadableServerResources/.test(text)) {
-        hooks.push({ kind: 'DynamicNormalizer', file: `${basename(jarPath)}!/${entryName}`, line: 1, snippet: 'Dynamic resource policy/normalizer reference in archive' });
-      }
-      if (hooks.length >= 10) break;
-    }
-  } catch {}
-  return { hooks, hasPackPositionTop };
-}
-
-async function inspectPackFolderOrZip(
-  containerDir: string,
-  containerKind: 'resource_pack' | 'data_pack',
-  candidates: string[],
-  notes: string[],
-  signal?: AbortSignal,
-): Promise<ResourceLayerEntry[]> {
-  const results: ResourceLayerEntry[] = [];
-  if (!existsSync(containerDir)) return results;
-
-  const containerReal = await realpath(containerDir);
-  const entries = await readdir(containerReal, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    signal?.throwIfAborted();
-    const rawPath = join(containerReal, entry.name);
-
-    // Strictly reject symlink escapes outside the pack container (T-11)
-    let st;
-    try {
-      st = await lstat(rawPath);
-    } catch { continue; }
-    if (st.isSymbolicLink()) {
-      const confined = await isConfinedRealPath(containerReal, rawPath);
-      if (!confined) {
-        notes.push(`SYMLINK_ESCAPE: Refused symlink outside ${basename(containerReal)}: ${entry.name}`);
-        continue;
-      }
-      st = await stat(confined);
-    }
-
-    if (st.isDirectory()) {
-      const packFormat = await readPackMcmetaDir(rawPath);
-      for (const cand of candidates) {
-        const target = join(rawPath, cand);
-        const confined = await isConfinedRealPath(rawPath, target);
-        if (!confined) {
-          if (existsSync(target)) notes.push(`SYMLINK_ESCAPE: Refused escaping file ${cand} inside ${entry.name}`);
-          continue;
-        }
-        try {
-          const fst = await stat(confined);
-          if (!fst.isFile() || fst.size > 2 * 1024 * 1024) continue;
-          const buf = await readFile(confined);
-          const { parsed, syntaxNote } = parseJsonLenient(buf, cand);
-          const tag = cand.includes('/tags/') ? extractTagFields(parsed) : undefined;
-          results.push({
-            sourceKind: containerKind,
-            sourceName: entry.name,
-            sourcePath: rawPath,
-            entryPath: cand,
-            orderIndex: null,
-            enabled: null,
-            sha256: sha256Buffer(buf),
-            size: buf.length,
-            packFormat,
-            ...(tag ? { replace: tag.replace, tagValues: tag.tagValues } : {}),
-            syntaxNote,
-          });
-          break;
-        } catch {}
-      }
-    } else if (st.isFile() && extname(entry.name).toLowerCase() === '.zip') {
-      try {
-        const { contents } = await readZipEntries(
-          rawPath,
-          e => e.name === 'pack.mcmeta' || candidates.includes(e.name),
-          { maxBytes: 2 * 1024 * 1024, maxEntries: 8, signal },
-        );
-        const packFormat = contents.has('pack.mcmeta')
-          ? parsePackMcmeta(contents.get('pack.mcmeta')!.toString('utf8')).packFormat
-          : null;
-        for (const cand of candidates) {
-          const buf = contents.get(cand);
-          if (!buf) continue;
-          const { parsed, syntaxNote } = parseJsonLenient(buf, cand);
-          const tag = cand.includes('/tags/') ? extractTagFields(parsed) : undefined;
-          results.push({
-            sourceKind: containerKind,
-            sourceName: entry.name,
-            sourcePath: rawPath,
-            entryPath: cand,
-            orderIndex: null,
-            enabled: null,
-            sha256: sha256Buffer(buf),
-            size: buf.length,
-            packFormat,
-            ...(tag ? { replace: tag.replace, tagValues: tag.tagValues } : {}),
-            syntaxNote,
-          });
-          break;
-        }
-      } catch (error: any) {
-        if (signal?.aborted) throw error;
-        const msg = error instanceof ZipSecurityError ? `${error.code}: ${error.message}` : String(error?.message || error);
-        notes.push(`Skipped archive ${entry.name}: ${msg}`);
-      }
-    }
-  }
-  return results;
-}
-
-function checkPackFormatWarnings(
-  mcVersion: string | null,
-  domain: 'assets' | 'data',
-  layers: ResourceLayerEntry[],
-): string[] {
-  const warnings: string[] = [];
-  if (!mcVersion) return warnings;
-  const spec = PACK_FORMATS.versions[mcVersion];
-  if (!spec) return warnings;
-
-  const expectedFmt = domain === 'assets' ? spec.resource : spec.data;
-  for (const layer of layers) {
-    if (layer.packFormat !== null && layer.packFormat !== expectedFmt) {
-      warnings.push(
-        `${layer.sourceName} declares pack_format ${layer.packFormat}, expected ${expectedFmt} for MC ${mcVersion} (${domain}).`,
-      );
-    }
-    if (domain === 'data') {
-      const rel = layer.entryPath.split('/').slice(2).join('/');
-      for (const [plural, singular] of PACK_FORMATS.dataDirAliases) {
-        if (spec.singularDataDirs && rel.startsWith(`${plural}/`)) {
-          warnings.push(`${layer.sourceName} uses pre-1.21 plural folder "${plural}/" on MC ${mcVersion} (expected "${singular}/").`);
-        } else if (!spec.singularDataDirs && rel.startsWith(`${singular}/`)) {
-          warnings.push(`${layer.sourceName} uses 1.21+ singular folder "${singular}/" on MC ${mcVersion} (expected "${plural}/").`);
-        }
-      }
-    }
-  }
-  return [...new Set(warnings)];
-}
-
-export async function resolveEffectiveResource(
-  params: {
-    targetRoot: string;
-    resourceId: string;
-    domain?: 'assets' | 'data';
-    modRoot?: string;
-    signal?: AbortSignal;
-  },
-  scanDirJars: JarDirScanner,
-): Promise<ResourceResolution> {
-  const signal = params.signal;
-  signal?.throwIfAborted();
-
-  const targetRoot = await realpath(params.targetRoot);
-  const modRoot = params.modRoot ? await realpath(params.modRoot) : null;
-  const query = parseResourceQuery(params.resourceId, params.domain);
-  const targetIdentity = await detectMinecraftTarget(targetRoot, signal);
-
-  const layers: ResourceLayerEntry[] = [];
-  const notes: string[] = [];
-  const programmaticHooks: ProgrammaticHook[] = [];
-  let hasPackPositionTop = false;
-
-  // 1. Standalone resource_pack / data_pack root OR mod_repo src/main/resources
-  const workspaceRootsToCheck: { dir: string; name: string; kind: 'workspace_source' | 'resource_pack' | 'data_pack' }[] = [];
-  if (targetIdentity.kind === 'resource_pack' || targetIdentity.kind === 'data_pack') {
-    workspaceRootsToCheck.push({ dir: targetRoot, name: targetIdentity.displayName || basename(targetRoot), kind: targetIdentity.kind });
-  } else if (targetIdentity.kind === 'mod_repo') {
-    const mainRes = join(targetRoot, 'src', 'main', 'resources');
-    if (existsSync(mainRes)) workspaceRootsToCheck.push({ dir: mainRes, name: basename(targetRoot), kind: 'workspace_source' });
-  }
-  if (modRoot && modRoot !== targetRoot) {
-    const mainRes = join(modRoot, 'src', 'main', 'resources');
-    if (existsSync(mainRes)) workspaceRootsToCheck.push({ dir: mainRes, name: basename(modRoot), kind: 'workspace_source' });
-  }
-
-  for (const ws of workspaceRootsToCheck) {
-    const packFormat = await readPackMcmetaDir(ws.dir);
-    for (const cand of query.candidatePaths) {
-      const full = join(ws.dir, cand);
-      const confined = await isConfinedRealPath(ws.dir, full);
-      if (!confined) continue;
-      try {
-        const fst = await stat(confined);
-        if (!fst.isFile() || fst.size > 2 * 1024 * 1024) continue;
-        const buf = await readFile(confined);
-        const { parsed, syntaxNote } = parseJsonLenient(buf, cand);
-        const tag = query.isTag ? extractTagFields(parsed) : undefined;
-        layers.push({
-          sourceKind: ws.kind,
-          sourceName: ws.name,
-          sourcePath: ws.dir,
-          entryPath: cand,
-          orderIndex: null,
-          enabled: true,
-          sha256: sha256Buffer(buf),
-          size: buf.length,
-          packFormat,
-          ...(tag ? { replace: tag.replace, tagValues: tag.tagValues } : {}),
-          syntaxNote,
-        });
-        break;
-      } catch {}
-    }
-  }
-
-  // 2. Scan mod JARs & embedded builtin_packs inside <targetRoot>/mods/ using cached worker entry manifests!
-  const modsDir = join(targetRoot, 'mods');
-  const matchedJarPaths = new Set<string>();
-  if (existsSync(modsDir)) {
-    const scanned = await scanDirJars(modsDir, { includeEntries: true, signal });
-    const candSet = new Set(query.candidatePaths);
-    for (const rec of scanned.jars) {
-      if (rec.meta.zipError) continue;
-      const directHit = rec.resourceEntries.find(e => candSet.has(e));
-      const builtinHits: { packName: string; fullEntry: string; logicalEntry: string }[] = [];
-      for (const e of rec.resourceEntries) {
-        const m = /^(?:builtin_packs|resourcepacks|datapacks)\/([^/]+)\/(.+)$/.exec(e);
-        if (m && candSet.has(m[2])) {
-          builtinHits.push({ packName: m[1], fullEntry: e, logicalEntry: m[2] });
-        }
-      }
-
-      if (!directHit && builtinHits.length === 0) continue;
-      matchedJarPaths.add(rec.meta.path);
-
-      if (directHit) {
-        try {
-          const buf = await readZipEntry(rec.meta.path, directHit, { signal });
-          const { parsed, syntaxNote } = parseJsonLenient(buf, directHit);
-          const tag = query.isTag ? extractTagFields(parsed) : undefined;
-          layers.push({
-            sourceKind: 'mod_jar',
-            sourceName: rec.meta.primaryModId || rec.meta.fileName,
-            sourcePath: rec.meta.path,
-            entryPath: directHit,
-            orderIndex: null,
-            enabled: true,
-            sha256: sha256Buffer(buf),
-            size: buf.length,
-            packFormat: rec.meta.packFormat,
-            ...(tag ? { replace: tag.replace, tagValues: tag.tagValues } : {}),
-            syntaxNote,
-          });
-        } catch (error: any) {
-          notes.push(`Could not read ${directHit} from ${rec.meta.fileName}: ${String(error?.message || error)}`);
-        }
-      }
-
-      for (const hit of builtinHits) {
-        try {
-          const buf = await readZipEntry(rec.meta.path, hit.fullEntry, { signal });
-          let packFormat = rec.meta.packFormat;
-          const prefix = hit.fullEntry.slice(0, hit.fullEntry.length - hit.logicalEntry.length);
-          try {
-            const mcmetaBuf = await readZipEntry(rec.meta.path, `${prefix}pack.mcmeta`, { maxBytes: 64 * 1024, signal });
-            packFormat = parsePackMcmeta(mcmetaBuf.toString('utf8')).packFormat;
-          } catch {}
-          const { parsed, syntaxNote } = parseJsonLenient(buf, hit.logicalEntry);
-          const tag = query.isTag ? extractTagFields(parsed) : undefined;
-          layers.push({
-            sourceKind: 'builtin_pack',
-            sourceName: hit.packName,
-            sourcePath: `${rec.meta.path}!/${prefix.replace(/\/$/, '')}`,
-            entryPath: hit.logicalEntry,
-            orderIndex: null,
-            enabled: true,
-            sha256: sha256Buffer(buf),
-            size: buf.length,
-            packFormat,
-            ...(tag ? { replace: tag.replace, tagValues: tag.tagValues } : {}),
-            syntaxNote,
-          });
-        } catch (error: any) {
-          notes.push(`Could not read builtin pack entry ${hit.fullEntry} from ${rec.meta.fileName}: ${String(error?.message || error)}`);
-        }
-      }
-    }
-  }
-
-  // 3. Scan resourcepacks/ (assets) or datapacks/ & global/openloader/kubejs data (data)
-  let optionsPackOrder: string[] | null = null;
-  if (query.domain === 'assets') {
-    const optPath = join(targetRoot, 'options.txt');
-    if (existsSync(optPath)) {
-      try {
-        optionsPackOrder = parseOptionsResourcePacks(await readFile(optPath, 'utf8'));
-      } catch {}
-    }
-    const rpLayers = await inspectPackFolderOrZip(join(targetRoot, 'resourcepacks'), 'resource_pack', query.candidatePaths, notes, signal);
-    layers.push(...rpLayers);
-  } else {
-    const dataDirs = [
-      join(targetRoot, 'datapacks'),
-      join(targetRoot, 'global_packs', 'required_data'),
-      join(targetRoot, 'openloader', 'data'),
-    ];
-    for (const d of dataDirs) {
-      const dpLayers = await inspectPackFolderOrZip(d, 'data_pack', query.candidatePaths, notes, signal);
-      layers.push(...dpLayers);
-    }
-    // Check kubejs/data directly if present
-    const kubeData = join(targetRoot, 'kubejs');
-    if (existsSync(join(kubeData, 'data'))) {
-      for (const cand of query.candidatePaths) {
-        const full = join(kubeData, cand);
-        const confined = await isConfinedRealPath(kubeData, full);
-        if (!confined) continue;
-        try {
-          const fst = await stat(confined);
-          if (!fst.isFile() || fst.size > 2 * 1024 * 1024) continue;
-          const buf = await readFile(confined);
-          const { parsed, syntaxNote } = parseJsonLenient(buf, cand);
-          const tag = query.isTag ? extractTagFields(parsed) : undefined;
-          layers.push({
-            sourceKind: 'data_pack',
-            sourceName: 'kubejs',
-            sourcePath: kubeData,
-            entryPath: cand,
-            orderIndex: null,
-            enabled: true,
-            sha256: sha256Buffer(buf),
-            size: buf.length,
-            packFormat: null,
-            ...(tag ? { replace: tag.replace, tagValues: tag.tagValues } : {}),
-            syntaxNote,
-          });
-          break;
-        } catch {}
-      }
-    }
-  }
-
-  // 4. Static scan for programmatic resource hooks (modRoot Java sources + matched mod JARs)
-  for (const srcRoot of [targetIdentity.kind === 'mod_repo' ? targetRoot : null, modRoot]) {
-    if (!srcRoot) continue;
-    const found = await scanJavaSourceHooks(srcRoot, signal);
-    if (found.hasPackPositionTop) hasPackPositionTop = true;
-    programmaticHooks.push(...found.hooks);
-  }
-  for (const jarPath of matchedJarPaths) {
-    const found = await scanJarProgrammaticHooks(jarPath, signal);
-    if (found.hasPackPositionTop) hasPackPositionTop = true;
-    programmaticHooks.push(...found.hooks);
-  }
-
-  // 5. Establish authoritative layer ordering (NEVER fabricate order when unknown!)
-  let orderSource: ResourceResolution['orderSource'] = 'unknown';
-  let orderedLayers: ResourceLayerEntry[] = [...layers];
-  let winner: ResourceLayerEntry | null = null;
-
-  const hasExternalDataPacks = layers.some(l => l.sourceKind === 'data_pack');
-  const hasExternalResourcePacks = layers.some(l => l.sourceKind === 'resource_pack');
-
-  if (layers.length === 0) {
-    orderSource = targetIdentity.kind === 'resource_pack' || targetIdentity.kind === 'data_pack' ? 'pack_default' : 'unknown';
-    notes.push(`No layer in ${basename(targetRoot)} supplies ${query.normalizedPath}.`);
-  } else if (layers.length === 1 && !hasExternalDataPacks && !(query.domain === 'assets' && hasExternalResourcePacks && !optionsPackOrder)) {
-    orderedLayers[0] = { ...orderedLayers[0], orderIndex: 0, enabled: true };
-    orderSource = 'pack_default';
-    winner = orderedLayers[0];
-  } else if (query.domain === 'assets') {
-    if (optionsPackOrder) {
-      orderSource = 'options_txt';
-      const modIdx = optionsPackOrder.findIndex(p => p === 'mod_resources' || p === 'fabric' || p === 'vanilla');
-      const baseModOrder = modIdx >= 0 ? modIdx : 0;
-      const scored = orderedLayers.map((layer) => {
-        if (layer.sourceKind === 'resource_pack') {
-          const idx = optionsPackOrder!.findIndex(p => p === `file/${layer.sourceName}` || p === layer.sourceName);
-          return { ...layer, enabled: idx >= 0, orderIndex: idx >= 0 ? idx : null };
-        }
-        if (layer.sourceKind === 'builtin_pack') {
-          const idx = optionsPackOrder!.findIndex(p => p.includes(layer.sourceName));
-          return { ...layer, enabled: idx >= 0 ? true : true, orderIndex: idx >= 0 ? idx : (hasPackPositionTop ? optionsPackOrder!.length + 1 : baseModOrder + 1) };
-        }
-        return { ...layer, enabled: true, orderIndex: baseModOrder };
-      });
-      scored.sort((a, b) => (a.orderIndex ?? -1) - (b.orderIndex ?? -1));
-      orderedLayers = scored;
-      const enabled = scored.filter(l => l.enabled === true && l.orderIndex !== null);
-      winner = enabled.length ? enabled[enabled.length - 1] : null;
-    } else if (targetIdentity.kind === 'resource_pack' && layers.length === 1) {
-      orderedLayers[0] = { ...orderedLayers[0], orderIndex: 0, enabled: true };
-      orderSource = 'pack_default';
-      winner = orderedLayers[0];
-    } else {
-      orderSource = 'unknown';
-      winner = null;
-      notes.push('options.txt resourcePacks order is unavailable; cannot determine winning resource pack layer without guessing.');
-    }
-  } else {
-    // domain === 'data'
-    if (hasExternalDataPacks) {
-      // Without reading world level.dat enabled datapacks list, external datapack order is unknown! (T-02 c)
-      orderSource = 'unknown';
-      winner = null;
-      notes.push('World datapack load order is unknown (level.dat not inspected); listing all candidate layers without fabricating a winner.');
-    } else {
-      const hasBuiltin = layers.some(l => l.sourceKind === 'builtin_pack');
-      const modLayers = layers.filter(l => l.sourceKind === 'mod_jar' || l.sourceKind === 'workspace_source');
-      const builtinLayers = layers.filter(l => l.sourceKind === 'builtin_pack');
-      if (hasBuiltin && builtinLayers.length === 1 && modLayers.length >= 1 && (hasPackPositionTop || modLayers.length === 1)) {
-        // Mod default layer(s) below embedded builtin_pack (Pack.Position.TOP) (T-02 a)
-        orderSource = 'pack_default';
-        orderedLayers = [
-          ...modLayers.map((l, i) => ({ ...l, orderIndex: i, enabled: true })),
-          ...builtinLayers.map((l, i) => ({ ...l, orderIndex: modLayers.length + i, enabled: true })),
-        ];
-        winner = orderedLayers[orderedLayers.length - 1];
-      } else if (modLayers.length > 1 && !hasBuiltin) {
-        // Multiple distinct mod JARs supplying the same data resource without explicit order:
-        // For additive tags with replace:false, order does not fabricate a winner for full-file override,
-        // wait: if all layers are tags with replace:false, merging is order-independent (set union)!
-        if (query.isTag && modLayers.every(l => l.replace === false)) {
-          orderSource = 'pack_default';
-          orderedLayers = modLayers.map((l, i) => ({ ...l, orderIndex: i, enabled: true }));
-          winner = orderedLayers[orderedLayers.length - 1];
-        } else {
-          orderSource = 'unknown';
-          winner = null;
-          notes.push('Multiple mod JARs supply this data file without an authoritative datapack order; refusing to guess winner.');
-        }
-      } else {
-        orderSource = 'unknown';
-        winner = null;
-        notes.push('Multiple data layers supply this identifier with undetermined priority order.');
-      }
-    }
-  }
-
-  // 6. Compute merged tag values when isTag && orderSource !== 'unknown' (T-02 b)
-  let mergedTagValues: string[] | null = null;
-  if (query.isTag && orderSource !== 'unknown' && orderedLayers.length > 0) {
-    let acc: string[] = [];
-    for (const layer of orderedLayers) {
-      if (layer.enabled === false) continue;
-      const vals = layer.tagValues || [];
-      if (layer.replace === true) {
-        acc = [...vals];
-      } else {
-        for (const v of vals) {
-          if (!acc.includes(v)) acc.push(v);
-        }
-      }
-    }
-    mergedTagValues = acc;
-  }
-
-  // 7. Compute confidence & runtime check hint
-  let confidence: ResourceResolution['confidence'];
-  let runtimeCheckHint: string | null = null;
-  if (orderSource === 'unknown') {
-    confidence = 'unknown';
-    runtimeCheckHint = query.domain === 'data'
-      ? 'Verify live world datapack order with `/datapack list enabled` in-game.'
-      : 'Check `options.txt` (`resourcePacks:[...]`) or active Resource Packs screen in-game.';
-  } else if (programmaticHooks.length > 0) {
-    confidence = 'partial_static';
-    const hookKinds = [...new Set(programmaticHooks.map(h => h.kind))].join(', ');
-    runtimeCheckHint = `Detected programmatic resource hook(s) (${hookKinds}); confirm final runtime state after \`/reload\` in an isolated test world.`;
-  } else {
-    confidence = 'verified_static';
-  }
-
-  const packFormatWarnings = checkPackFormatWarnings(targetIdentity.mcVersion, query.domain, orderedLayers);
-
-  return {
-    schema: 1,
-    checkedAt: Date.now(),
-    targetRoot,
-    resourceId: params.resourceId,
-    namespace: query.namespace,
-    domain: query.domain,
-    normalizedPath: query.normalizedPath,
-    isTag: query.isTag,
-    semantics: query.isTag ? 'merge' : 'override',
-    orderSource,
-    confidence,
-    winner,
-    layers: orderedLayers,
-    mergedTagValues,
-    programmaticHooks,
-    packFormatWarnings,
-    runtimeCheckHint,
-    notes,
+/** Copies one pack holds: the effective one, those only another version reads, and copies in overlays. */
+async function fromPack(pack: PackSource, place: Place, query: ParsedResourceQuery, known: { meta: PackMeta | null; problem: string | null }, expected: number | null, coverage: CoverageLog): Promise<Layer[]> {
+  const out: Layer[] = [], format = known.meta?.format || null;
+  if (known.problem) coverage.skip(`${place.name}/pack.mcmeta`, known.problem);
+  const read = async (path: string, state = place.state, basis = place.basis) => {
+    coverage.seen();
+    try { const data = await pack.read(path); coverage.read(); if (data) out.push(layerOf({ ...place, state, basis }, path, data, query, format)); return !!data; }
+    catch (error) { const problem = refused(error); coverage.failed(`${place.name}/${path}`, error); out.push({ sourceKind: place.kind, state: 'unreadable', view: place.view, basis, sourceName: place.name, sourcePath: place.path, entryPath: path, orderIndex: place.order, enabled: null, sha256: '', size: 0, packFormat: null, problem: problem.message }); return true; }
   };
+  const found: string[] = [];
+  for (const path of query.candidatePaths) if (await read(path)) found.push(path);
+  if (found.length > 1) for (const layer of out) if (layer.state === 'active') { layer.state = 'indeterminate'; layer.basis = 'Both folder spellings are present and the game version is unknown'; }
+  for (const path of query.legacyPaths) await read(path, 'legacy_path', 'This folder name belongs to another game version and is not read here');
+  for (const overlay of known.meta?.overlays || []) {
+    const applies = expected === null || !overlay.format ? null : accepts(overlay.format, expected);
+    for (const path of query.candidatePaths) {
+      const at = overlay.directory + '/' + path; const before = out.length;
+      if (!await read(at, applies === null ? 'indeterminate' : applies ? place.state : 'incompatible', applies === null ? 'It is unknown whether this overlay applies' : applies ? `Overlay ${overlay.directory} applies to this version` : `Overlay ${overlay.directory} is for other formats`)) continue;
+      // An overlay that applies replaces the pack's own copy.
+      if (applies && out.length > before) for (const layer of out.slice(0, before)) if (layer.state === 'active') { layer.state = 'disabled'; layer.enabled = false; layer.basis = `Replaced by overlay ${overlay.directory} in the same pack`; }
+    }
+  }
+  return out;
+}
+
+const embeddedIds = (modIds: string[], root: string) => { const name = root.split('/').at(-1)!; return new Set([name, root, 'builtin/' + name, 'mod/' + name, ...modIds.flatMap(id => [`${id}:${name}`, `${id}/${name}`, `mod/${id}:${root}`, `mod/${id}:${name}`, `${id}:${root}`, `${id}_${name}`])]); };
+
+export async function resolveResource(index: JarIndex, target: ConfinedRoot, mod: ConfinedRoot | null, input: { resourceId: string; domain?: 'assets' | 'data'; gameRoot?: string }, signal?: AbortSignal): Promise<ResourceResolution> {
+  const identity = await detectIn(target, signal), coverage = new CoverageLog(), notes: string[] = [];
+  let mcVersion = identity.mcVersion;
+  if (!mcVersion && mod) mcVersion = (await detectIn(mod, signal)).mcVersion;
+  const query = parseResourceQuery(input.resourceId, input.domain, mcVersion), row = formatsFor(mcVersion), expected = row ? row[query.domain === 'assets' ? 'resource' : 'data'] : null;
+  const layers: Layer[] = [], hooks: ProgrammaticHook[] = []; let more = 0;
+  let view: ResourceResolution['view'] = 'installed', options: string[] | null = null, optionsProblem = '';
+  const note = (where: string, error: unknown) => { const problem = refused(error); notes.push(problem.code === 'outside' ? `SYMLINK_ESCAPE: ${where} points outside the approved folder and was not opened.` : `${where} was not read: ${problem.message}`); };
+
+  if (['resource_pack', 'data_pack', 'pack_archive'].includes(identity.kind)) {
+    const read = async (pack: PackSource) => {
+      if (identity.kind !== 'pack_archive') { view = 'pack_contents'; layers.push(...await fromPack(pack, { kind: identity.kind === 'data_pack' ? 'data_pack' : 'resource_pack', name: identity.displayName || pack.name, path: pack.location, view: 'pack', state: 'active', order: 0, basis: 'The selected pack itself' }, query, await packMeta(pack), expected, coverage)); return; }
+      view = 'export_overrides'; notes.push('This export lists its mods without containing them, so only its bundled overrides were searched.'); coverage.omit(1, 'mods-not-in-export');
+      const roots = new Map<string, Place['kind']>(), files = await pack.files('', 60_000); if (files.truncated) coverage.omit(1, 'too-many-files');
+      for (const path of files.paths) { const at = splitEntry(path); if (at?.root && [...query.candidatePaths, ...query.legacyPaths].includes(at.logical)) roots.set(at.root, query.domain === 'assets' ? 'resource_pack' : 'data_pack'); else if (/^(?:client-|server-)?overrides\/(?:mods|resourcepacks|datapacks)\/[^/]+\.(?:jar|zip)$/i.test(path)) coverage.skip(path, 'archive-inside-archive'); }
+      for (const [root, kind] of roots) { const inner: PackSource = { name: root, location: pack.location + '!/' + root, read: (path, max) => pack.read(root + '/' + path, max), files: (prefix, limit) => pack.files(root + (prefix ? '/' + prefix : ''), limit) }; layers.push(...await fromPack(inner, { kind, name: root.replace(/^(?:client-|server-)?overrides\//, ''), path: inner.location, view: 'pack', state: 'indeterminate', order: null, basis: 'A bundled override. Whether it is enabled is decided by the installed instance' }, query, await packMeta(inner), expected, coverage)); }
+    };
+    if (target.isFile) await withZip(target, '', async archive => await read(new ZipPack(archive, '', target.path.split('/').at(-1)!, target.path)), signal);
+    else await read(new FolderPack(target, '', undefined, signal, coverage));
+  } else if (identity.kind === 'mod_repo') {
+    view = 'source_preview'; await previewOf(target, 'active');
+  } else if (target.isFile) throw Object.assign(new Error('This archive is not a pack that can be searched'), { code: 'NOT_A_PACK' });
+  else await installed();
+
+  // The source of a linked mod, kept apart from what is installed.
+  const sourcePreview: Layer[] = [];
+  if (mod && mod.path !== target.path) { const keep = layers.splice(0); await previewOf(mod, 'indeterminate'); sourcePreview.push(...layers.splice(0)); layers.push(...keep); }
+
+  async function previewOf(root: ConfinedRoot, state: Place['state']) {
+    const project = await readProject(root, { signal }), named = root.path.split('/').at(-1)!;
+    for (const module of project.modules) for (const [folder, generated] of [...module.sourceSets.filter(set => set.resources && !/test/i.test(set.name)).map(set => [`src/${set.name}/resources`, false] as const), ['src/generated/resources', true] as const]) {
+      if (generated && module.sourceSets.some(set => set.name === 'generated' && set.resources) && folder !== 'src/generated/resources') continue;
+      if (!generated && folder === 'src/generated/resources') continue;
+      const at = module.path ? module.path + '/' + folder : folder, kind = await root.kind(at, signal);
+      if (kind !== 'folder') { if (kind !== 'missing') coverage.skip(at, kind); continue; }
+      const pack = new FolderPack(root, at, undefined, signal, coverage), place: Place = { kind: 'workspace_source', name: module.path ? `${named} ${module.id}` : named, path: root.path + '/' + at, view: generated ? 'generated' : 'source', state, order: null, basis: generated ? 'Generated by a datagen run and not necessarily current' : `Source of module ${module.id}` };
+      try { layers.push(...await fromPack(pack, place, query, await packMeta(pack), expected, coverage)); } catch (error) { note(at, error); }
+    }
+    const found = await sourceHooks(root, project.modules.flatMap(module => module.sourceSets.filter(set => !/test/i.test(set.name)).map(set => (module.path ? module.path + '/' : '') + 'src/' + set.name)), coverage, signal);
+    hooks.push(...found.hooks.map(hook => ({ ...hook, relevant: hook.kind !== 'SimpleJsonResourceReloadListener' && state === 'active' }))); more += found.more;
+  }
+
+  async function installed() {
+    const game = await gameRootOf(target, identity, input.gameRoot, signal), at = (name: string) => game ? game + '/' + name : name;
+    if (query.domain === 'assets') {
+      const text = await target.optional(at('options.txt'), 1024 * 1024, signal, problem => { optionsProblem = problem.message; coverage.skip(at('options.txt'), problem.code); });
+      options = text === null ? null : parseOptionsResourcePacks(text);
+      if (text !== null && !options) optionsProblem = 'options.txt has no readable resourcePacks list';
+    }
+    const base = options ? Math.max(0, options.findIndex(id => id === 'mod_resources' || id === 'fabric')) : 0, listsMods = !!options?.some(id => id === 'mod_resources' || id === 'fabric');
+    // Mods. Their own packs are always on; packs embedded in them need evidence of their own.
+    const scan = await index.scan(target, at('mods'), signal), paths = [...query.candidatePaths, ...query.legacyPaths];
+    coverage.seen(scan.coverage.value.considered); coverage.read(scan.coverage.value.read); for (const item of scan.coverage.value.examples) coverage.skip(item.path, item.reason); if (scan.coverage.value.omitted) coverage.omit(scan.coverage.value.omitted, 'folder-too-large');
+    for (const jar of scan.jars) if (jar.meta.archiveState === 'unreadable') notes.push(`${jar.meta.fileName} could not be opened and may also hold this file (${jar.meta.zipError?.split(':')[0]}).`);
+    const holders = index.holders(target.path + '/' + at('mods'), paths);
+    for (const jar of scan.jars) {
+      const members = holders.get(jar.meta.path); if (!members || jar.meta.archiveState === 'unreadable') continue;
+      const loads = loadsOn(jar.meta.loaders, identity.loader, mcVersion), found = await jarHooks(index, target, jar.rel, jar.meta.sha256, coverage, signal); more += found.more;
+      const roots = new Set(members.map(name => splitEntry(name)!.root)), finders = found.hooks.filter(hook => hook.kind === 'AddPackFindersEvent');
+      try {
+        await withZip(target, jar.rel, async archive => {
+          for (const root of [...roots].sort()) {
+            const own = !root, pack = new ZipPack(archive, root, own ? jar.meta.primaryModId || jar.meta.fileName : root.split('/').at(-1)!, jar.meta.path + (own ? '' : '!/' + root));
+            let place: Place;
+            if (jar.meta.isAuxiliary && !own) continue;
+            if (own) place = { kind: 'mod_jar', name: pack.name, path: jar.meta.path, view: 'installed', state: loads === false ? 'disabled' : jar.meta.modIds.length ? 'active' : 'indeterminate', order: base, basis: loads === false ? `Made for ${jar.meta.loaders.join(' and ')}, which this instance does not load` : jar.meta.modIds.length ? `Mod resources are always on${listsMods ? ', at the position of the mods entry in options.txt' : ''}` : 'This JAR declares no mod, so it is unknown whether it loads' };
+            else {
+              const names = embeddedIds(jar.meta.modIds, root), order = options ? options.findIndex(id => names.has(id)) : -1, hook = finders.find(item => item.snippet.includes(root)) || finders[0];
+              place = { kind: 'builtin_pack', name: pack.name, path: pack.location, view: 'installed', order: order >= 0 ? order : null,
+                state: order >= 0 ? 'active' : hook || query.domain === 'data' || !options ? 'indeterminate' : 'disabled',
+                basis: order >= 0 ? `Listed in options.txt as ${options![order]}` : hook ? `Registered by code (${hook.file}). Whether it is enabled, and where, is decided at run time` : options && query.domain === 'assets' ? 'Not in the resourcePacks list of options.txt' : 'A pack embedded in a mod is optional until something enables it' };
+            }
+            layers.push(...await fromPack(pack, place, query, await packMeta(pack), expected, coverage));
+          }
+        }, signal);
+      } catch (error) { coverage.failed(jar.rel, error); note(jar.meta.fileName, error); }
+      hooks.push(...found.hooks.map(hook => ({ ...hook, relevant: hook.kind === 'DynamicNormalizer' || (hook.kind !== 'SimpleJsonResourceReloadListener' && [...roots].some(Boolean)) })));
+    }
+    // Packs the player or the pack author put in folders.
+    const folders: [string, 'resource_pack' | 'data_pack'][] = query.domain === 'assets' ? [[at('resourcepacks'), 'resource_pack']] : [[at('datapacks'), 'data_pack'], [at('global_packs/required_data'), 'data_pack'], [at('global_packs/optional_data'), 'data_pack'], [at('config/openloader/data'), 'data_pack'], [at('openloader/data'), 'data_pack'], [at('config/paxi/datapacks'), 'data_pack']];
+    for (const [folder, kind] of folders) {
+      let listed; try { listed = await target.list(folder, signal); } catch (error) { if (refused(error).code !== 'missing') { coverage.failed(folder, error); note(folder, error); } continue; }
+      if (listed.truncated) coverage.omit(1, 'folder-too-large');
+      for (const entry of listed.entries) {
+        const what = entry.kind === 'link' ? await target.kind(entry.path, signal) : entry.kind;
+        if (what !== 'folder' && what !== 'file') { coverage.skip(entry.path, what === 'other' ? 'special' : what); if (what === 'outside') notes.push(`SYMLINK_ESCAPE: ${entry.path} points outside the approved folder and was not opened.`); continue; }
+        if (what === 'file' && !/\.zip$/i.test(entry.name)) continue;
+        const order = kind === 'resource_pack' && options ? options.indexOf('file/' + entry.name) : -1;
+        const place: Place = { kind, name: entry.name, path: target.path + '/' + entry.path, view: 'installed', order: order >= 0 ? order : null, state: order >= 0 ? 'active' : kind === 'resource_pack' && options ? 'disabled' : 'indeterminate',
+          basis: order >= 0 ? `Selected in options.txt at position ${order + 1} of ${options!.length}` : kind === 'resource_pack' ? options ? 'Not selected in options.txt' : optionsProblem || 'There is no options.txt to say whether it is selected' : 'Which data packs a world enables is stored in the world, and worlds are never opened' };
+        const read = async (pack: PackSource) => { layers.push(...await fromPack(pack, place, query, await packMeta(pack), expected, coverage)); };
+        try { if (what === 'folder') await read(new FolderPack(target, entry.path, entry.name, signal, coverage)); else await withZip(target, entry.path, async archive => await read(new ZipPack(archive, '', entry.name, place.path)), signal); }
+        catch (error) { coverage.failed(entry.path, error); note(entry.path, error); }
+      }
+    }
+    if (await target.isFolder(at('kubejs/' + query.domain), signal)) {
+      const provider = scan.jars.some(jar => jar.meta.modIds.includes('kubejs') && loadsOn(jar.meta.loaders, identity.loader, mcVersion) !== false), pack = new FolderPack(target, at('kubejs'), 'kubejs', signal, coverage);
+      layers.push(...await fromPack(pack, { kind: query.domain === 'assets' ? 'resource_pack' : 'data_pack', name: 'kubejs', path: pack.location, view: 'installed', state: provider ? 'indeterminate' : 'disabled', order: null, basis: provider ? 'KubeJS adds this folder at run time, at a position this check cannot confirm' : 'KubeJS is not installed, so nothing reads this folder' }, query, { meta: null, problem: null }, expected, coverage));
+    }
+  }
+
+  // Order and outcome.
+  const isLang = query.domain === 'assets' && /^lang\/[^/]+\.json$/.test(query.relPath), semantics = query.isTag || isLang ? 'merge' : 'override';
+  layers.sort((a, b) => rank(a) - rank(b) || (a.orderIndex ?? -1) - (b.orderIndex ?? -1) || (a.sourcePath < b.sourcePath ? -1 : a.sourcePath > b.sourcePath ? 1 : 0) || (a.entryPath < b.entryPath ? -1 : 1));
+  const active = layers.filter(layer => layer.state === 'active'), open = layers.filter(layer => layer.state === 'indeterminate'), broken = layers.filter(layer => layer.state === 'unreadable');
+  const top = active.at(-1), tied = !!top && active.length > 1 && active[active.length - 2].orderIndex === top.orderIndex, ordered = !tied && active.every((layer, position) => !position || layer.orderIndex !== active[position - 1].orderIndex);
+  let winner: Layer | null = null, orderSource: ResourceResolution['orderSource'] = 'unknown', mergedTagValues: string[] | null = null, contributors: NonNullable<ResourceResolution['contributors']> | undefined, keyConflicts: ResourceResolution['keyConflicts'], hint: string | null = null;
+  const settled = !open.length && !broken.length;
+  if (!layers.length) { orderSource = view === 'installed' ? 'unknown' : 'pack_default'; notes.push(`Nothing in ${target.path.split('/').at(-1)} supplies ${query.normalizedPath}.`); }
+  else if (query.isTag) {
+    const replaces = active.some(layer => layer.replace), lone = active.length === 1;
+    if (active.length && settled && (!replaces || lone || ordered)) {
+      orderSource = options ? 'options_txt' : 'pack_default';
+      const from = lone ? 0 : active.findLastIndex(layer => layer.replace), used = from > 0 ? active.slice(from) : active;
+      contributors = []; for (const layer of used) for (const value of layer.tagValues || []) { const id = value.replace(/\?$/, ''); if (!contributors.some(item => item.value === id)) contributors.push({ value: id, source: layer.sourceName, required: !value.endsWith('?') }); }
+      mergedTagValues = contributors.map(item => item.value + (item.required ? '' : '?'));
+      if (lone) winner = top!; else if (!replaces) notes.push('Every copy adds to this tag, so no single file wins. The result does not depend on their order.');
+    } else if (active.length) {
+      contributors = active.flatMap(layer => (layer.tagValues || []).map(value => ({ value: value.replace(/\?$/, ''), source: layer.sourceName, required: !value.endsWith('?') })));
+      notes.push(broken.length ? 'A copy of this tag is not valid, so the merged result is not stated.' : open.length ? 'It is unknown whether every copy takes part, so the merged result is not stated. The values listed come from the copies that do.' : 'A copy replaces the tag and its position is unknown, so the merged result is not stated.');
+    }
+  } else if (active.length && settled && !tied) {
+    winner = top!; orderSource = query.domain === 'assets' && options ? 'options_txt' : 'pack_default';
+    if (isLang && active.length > 1) keyConflicts = languageConflicts(active);
+  } else if (active.length || open.length) {
+    if (query.domain === 'assets' && options) orderSource = tied || open.length ? 'unknown' : 'options_txt';
+    notes.push(broken.length ? 'A copy that could not be read may be the effective one.' : open.length ? open.some(layer => layer.sourceKind === 'data_pack') ? 'The world\'s data pack order is unknown because worlds are never opened, so every candidate is listed without a winner.' : open.some(layer => layer.sourceKind === 'resource_pack') && !options ? 'Without a resourcePacks list in options.txt it is unknown which packs are selected, so no winner is stated.' : 'At least one copy may or may not be enabled, so no winner is stated.' : 'Several mods supply this file at the same position. Which one wins depends on the load order, which this check cannot confirm.');
+    if (isLang && active.length > 1) keyConflicts = languageConflicts(active);
+  } else notes.push('No copy of this file takes part here.');
+  if (broken.length) notes.push(...broken.slice(0, 4).map(layer => `${layer.sourceName}/${layer.entryPath} is not usable: ${layer.problem}`));
+  if (layers.some(layer => layer.state === 'legacy_path')) notes.push(`A copy uses the folder name of another game version. ${mcVersion} does not read it.`);
+
+  const decided = !!winner || !!mergedTagValues, relevant = hooks.filter(hook => hook.relevant), dynamic = relevant.length > 0;
+  const confidence: ResourceResolution['confidence'] = layers.length && !decided ? 'unknown' : !coverage.value.complete || dynamic || (view === 'source_preview' && layers.some(layer => layer.view === 'generated')) || (!layers.length && view === 'installed') || (query.candidatePaths.length > 1 && !!winner) ? 'partial_static' : 'verified_static';
+  if (confidence === 'unknown') hint = query.domain === 'data' ? 'Run `/datapack list enabled` in a test world to see the live order, then compare it with the layers listed here.' : 'Check the selected packs on the Resource Packs screen, or the `resourcePacks` line of options.txt.';
+  else if (dynamic) hint = `Code can change this at run time (${[...new Set(relevant.map(hook => hook.kind))].join(', ')}). Confirm it after \`/reload\` in a separate test world.`;
+  else if (!coverage.value.complete) hint = 'Some files were not read. See the coverage for which, and why.';
+  if (dynamic && hint && confidence === 'unknown') hint += ` Code can also change it at run time (${[...new Set(relevant.map(hook => hook.kind))].join(', ')}); check again after \`/reload\`.`;
+  if (more) notes.push(`${more} more hook references were found and not listed.`);
+  const clean = ({ data: _data, format: _format, ...layer }: Layer): ResourceLayerEntry => layer, shown = (list: Layer[]) => list.map(clean);
+  return {
+    schema: 1, checkedAt: Date.now(), targetRoot: target.path, resourceId: input.resourceId, namespace: query.namespace, domain: query.domain, normalizedPath: query.normalizedPath, isTag: query.isTag, semantics, orderSource, view, confidence,
+    winner: winner && clean(winner), layers: shown(layers), mergedTagValues, ...(contributors ? { contributors } : {}), ...(keyConflicts?.length ? { keyConflicts } : {}), ...(sourcePreview.length ? { sourcePreview: shown(sourcePreview) } : {}),
+    programmaticHooks: hooks.sort((a, b) => Number(!!b.relevant) - Number(!!a.relevant)).slice(0, 40), packFormatWarnings: formatWarnings(mcVersion, query.domain, expected, layers), runtimeCheckHint: hint, coverage: coverage.value, notes,
+  };
+}
+const rank = (layer: Layer) => layer.state === 'active' ? 2 : layer.state === 'indeterminate' ? 1 : 0;
+/** Keys that differ between active language files. A later file wins per key, and earlier files still supply the rest. */
+function languageConflicts(layers: Layer[]): NonNullable<ResourceResolution['keyConflicts']> {
+  const values = new Map<string, { source: string; value: string }[]>();
+  for (const layer of layers) for (const [key, value] of Object.entries(layer.data || {})) if (typeof value === 'string') values.set(key, [...values.get(key) || [], { source: layer.sourceName, value: value.slice(0, 200) }]);
+  return [...values].filter(([, list]) => new Set(list.map(item => item.value)).size > 1).slice(0, 100).map(([key, list]) => ({ key, values: list }));
+}
+function formatWarnings(mcVersion: string | null, domain: 'assets' | 'data', expected: number | null, layers: Layer[]): string[] {
+  const out = new Set<string>();
+  if (!mcVersion) return [];
+  if (expected === null && layers.some(layer => layer.packFormat !== null)) out.add(`The ${domain === 'assets' ? 'resource' : 'data'} pack format of Minecraft ${mcVersion} is not in PAL's table, so pack formats were not compared.`);
+  const singular = singularData(mcVersion);
+  for (const layer of layers) {
+    if (expected !== null && layer.format && !accepts(layer.format, expected) && layer.basis?.startsWith('Overlay') !== true) out.add(`${layer.sourceName} declares pack_format ${layer.packFormat}, expected ${expected} for MC ${mcVersion} (${domain}).`);
+    if (domain === 'data' && layer.state === 'legacy_path') { const rel = layer.entryPath.split('/').slice(2).join('/'); for (const [many, one] of dataDirAliases) { if (singular && rel.startsWith(many + '/')) out.add(`${layer.sourceName} uses pre-1.21 plural folder "${many}/" on MC ${mcVersion} (expected "${one}/").`); else if (singular === false && rel.startsWith(one + '/')) out.add(`${layer.sourceName} uses 1.21+ singular folder "${one}/" on MC ${mcVersion} (expected "${many}/").`); } }
+  }
+  return [...out];
 }

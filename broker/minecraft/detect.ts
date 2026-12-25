@@ -1,784 +1,198 @@
 /**
- * Lazy, structural-marker-only Minecraft target recognizer and JAR metadata inspector.
- *
- * Guarantees (PAL_Minecraft_Plan.md §3.2 & PAL_Minecraft_Verification.md T-04, T-11, Holdout 3):
- *  - ZERO Gradle invocations, ZERO JVM spawns, ZERO network access, ZERO filesystem writes.
- *  - Recognizes Forge (1.19.2/1.20.1), NeoForge (1.21.1 & 26.x), Fabric, Quilt, multi-module
- *    mod repos, CurseForge / Modrinth / Prism / MultiMC instances, standalone resource & data
- *    packs, and `.mrpack` / CurseForge export `.zip` archives.
- *  - Non-Minecraft folders (even if READMEs or chat mention "Minecraft" or "Forge") always
- *    return `kind: 'general_folder', loader: 'unknown', confidence: 'none'`.
+ * Recognizes what a folder or archive is, from structural markers only: launcher manifests, pack metadata,
+ * mod descriptors and Gradle files. No Gradle, no JVM, no network, no writes. Prose that mentions Minecraft is
+ * never evidence, and neither is a value of the wrong type: what a manifest does not state stays unknown and
+ * lowers the confidence.
  */
-import { existsSync, readdirSync } from 'node:fs';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
-import type { JarModMetadata, LoaderKind, ModSubproject, TargetIdentity } from './types.ts';
-import { readZipEntries, sha256File, ZipSecurityError } from './zip-reader.ts';
+import { basename, extname } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseJson, type Parsed } from './content/parse.ts';
+import { fill, readProject } from './modules.ts';
+import { readPackMeta } from './descriptors.ts';
+import { withZip } from './packs.ts';
+import { ConfinedRoot, ReadRefusal, scopeOf, type ReadScope } from './reader.ts';
+import type { LoaderKind, ModSubproject, TargetIdentity } from './types.ts';
+import { ZipSecurityError } from './zip-reader.ts';
+export { inspectJarMetadata } from './jars.ts';
 
-const AUXILIARY_JAR_PATTERNS: { suffix: RegExp; reason: string }[] = [
-  { suffix: /-sources\.jar$/i, reason: 'sources jar' },
-  { suffix: /-javadoc\.jar$/i, reason: 'javadoc jar' },
-  { suffix: /-api\.jar$/i, reason: 'api jar' },
-  { suffix: /-slim\.jar$/i, reason: 'slim jar' },
-  { suffix: /-dev\.jar$/i, reason: 'dev jar' },
-  { suffix: /-shadow-dev\.jar$/i, reason: 'shadow-dev jar' },
-  { suffix: /-all-dev\.jar$/i, reason: 'all-dev jar' },
-  { suffix: /-smoketest\.jar$/i, reason: 'smoketest jar' },
-  { suffix: /-runtime-probe\.jar$/i, reason: 'runtime-probe jar' },
-  { suffix: /-runtime-test\.jar$/i, reason: 'runtime-test jar' },
-  { suffix: /-test\.jar$/i, reason: 'test jar' },
-];
-
-export function classifyAuxiliaryJar(fileName: string): { isAuxiliary: boolean; reason: string | null } {
-  for (const { suffix, reason } of AUXILIARY_JAR_PATTERNS) {
-    if (suffix.test(fileName)) return { isAuxiliary: true, reason };
-  }
-  return { isAuxiliary: false, reason: null };
-}
-
-async function readTextBounded(filePath: string, maxBytes = 512 * 1024): Promise<string | null> {
-  try {
-    const info = await stat(filePath);
-    if (!info.isFile() || info.size > maxBytes) return null;
-    return await readFile(filePath, 'utf8');
-  } catch {
+const loaderNamed = (name: string): LoaderKind => /neoforge/i.test(name) ? 'neoforge' : /forge/i.test(name) ? 'forge' : /fabric/i.test(name) ? 'fabric' : /quilt/i.test(name) ? 'quilt' : 'unknown';
+/** Reads typed fields out of an untrusted manifest and remembers which ones had the wrong type. */
+class Fields {
+  problems: string[] = [];
+  private readonly file: string;
+  constructor(file: string) { this.file = file; }
+  text(value: unknown, name: string): string | null {
+    if (typeof value === 'string') return value.slice(0, 200) || null;
+    if (value !== undefined && value !== null) this.problems.push(`${this.file}: ${name} is not text and was ignored`);
     return null;
   }
 }
+const record = (value: any): Record<string, any> | null => value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+const located = (file: string, parsed: Parsed) => parsed.diagnostics.filter(item => item.severity === 'error').slice(0, 2).map(item => `${file}:${item.line}: ${item.message}`);
 
-/** Parses Java `.properties` key=value pairs (ignoring comments). */
-export function parseGradleProperties(content: string): Record<string, string> {
-  const props: Record<string, string> = {};
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#') || line.startsWith('!')) continue;
-    const eq = line.search(/[=:]/);
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    const val = line.slice(eq + 1).trim();
-    if (key) props[key] = val;
+function empty(rootPath: string): TargetIdentity {
+  return { schema: 1, rootPath, kind: 'general_folder', loader: 'unknown', loaderVersion: null, mcVersion: null, modId: null, modIds: [], displayName: null, version: null, packFormat: null, javaVersion: null, subprojects: [], markers: [], confidence: 'none', notes: [] };
+}
+const sure = (identity: TargetIdentity, problems: string[]): TargetIdentity => ({ ...identity, notes: [...identity.notes, ...problems].slice(0, 20), confidence: !problems.length && identity.mcVersion && identity.loader !== 'unknown' ? 'verified' : 'partial' });
+
+function launcherManifest(base: TargetIdentity, file: string, content: string, folderName: string): TargetIdentity | null {
+  const parsed = parseJson(content), root = record(parsed.value), fields = new Fields(file);
+  if (!root) return file === 'profile.json' || file === 'instance.json' || file === 'modrinth.index.json' ? null : { ...base, kind: 'modpack_instance', displayName: folderName, markers: [file], confidence: 'partial', notes: [`${file} present but could not be parsed cleanly`, ...located(file, parsed)] };
+  if (file === 'minecraftinstance.json') {
+    const loader = record(root.baseModLoader), name = fields.text(loader?.name, 'baseModLoader.name') || '', forge = fields.text(loader?.forgeVersion, 'baseModLoader.forgeVersion');
+    const addons = Array.isArray(root.installedAddons) ? root.installedAddons.length : null;
+    return sure({ ...base, kind: 'modpack_instance', loader: loaderNamed(name || forge || ''), loaderVersion: forge || (name.includes('-') ? name.slice(name.indexOf('-') + 1) : null),
+      mcVersion: fields.text(root.gameVersion, 'gameVersion') || fields.text(loader?.minecraftVersion, 'baseModLoader.minecraftVersion'), displayName: fields.text(root.name, 'name') || folderName,
+      version: fields.text(record(record(root.installedModpack)?.installedFile)?.displayName, 'installedModpack.installedFile.displayName'), markers: [file], notes: [addons !== null ? `CurseForge instance (${addons} tracked addons)` : 'CurseForge instance'] }, fields.problems);
   }
-  return props;
-}
-
-/** Parses `[versions]` entries from `gradle/libs.versions.toml`. */
-export function parseVersionCatalog(content: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  let inVersions = false;
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, '').trim();
-    if (!line) continue;
-    if (line.startsWith('[')) {
-      inVersions = line === '[versions]';
-      continue;
-    }
-    if (!inVersions) continue;
-    const match = /^([A-Za-z0-9_.-]+)\s*=\s*"([^"]*)"/.exec(line);
-    if (match) out[match[1]] = match[2];
+  if (file === 'mmc-pack.json') {
+    const components = (Array.isArray(root.components) ? root.components : []).map(record).filter(item => !!item) as Record<string, any>[], find = (uid: string) => components.find(item => item.uid === uid);
+    const kinds: [string, LoaderKind][] = [['net.neoforged', 'neoforge'], ['net.minecraftforge', 'forge'], ['net.fabricmc.fabric-loader', 'fabric'], ['org.quiltmc.quilt-loader', 'quilt']];
+    const loader = kinds.find(([uid]) => find(uid)), game = find('net.minecraft');
+    if (!game) fields.problems.push(`${file}: no net.minecraft component`);
+    return sure({ ...base, kind: 'modpack_instance', loader: loader ? loader[1] : game ? 'vanilla' : 'unknown', loaderVersion: loader ? fields.text(find(loader[0])!.version, `${loader[0]} version`) : null, mcVersion: fields.text(game?.version, 'net.minecraft version'),
+      displayName: folderName, markers: [file], notes: ['Prism/MultiMC instance'] }, fields.problems);
   }
-  return out;
-}
-
-/** Resolves `${prop}` / `${file.jarVersion}` placeholders from gradle.properties + libs.versions.toml. */
-function resolvePlaceholder(value: string | null | undefined, props: Record<string, string>): string | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const resolved = trimmed.replace(/\$\{([^}]+)\}/g, (_m, key: string) => {
-    const k = key.trim();
-    if (k in props) return props[k];
-    const snake = k.replace(/[.-]/g, '_');
-    if (snake in props) return props[snake];
-    return `\${${k}}`;
-  });
-  return resolved;
-}
-
-/** Lightweight TOML parser specifically for `mods.toml` / `neoforge.mods.toml` metadata. */
-export function parseModsToml(content: string): {
-  modIds: string[];
-  version: string | null;
-  displayName: string | null;
-  mcVersionRange: string | null;
-  isNeoForge: boolean;
-  optionalDeps: string[];
-} {
-  const modIds: string[] = [];
-  const optionalDeps: string[] = [];
-  let version: string | null = null;
-  let displayName: string | null = null;
-  let mcVersionRange: string | null = null;
-  let isNeoForge = false;
-  let section = '';
-  let currentDep: { modId: string; optional: boolean } | null = null;
-
-  const flushDep = () => {
-    if (currentDep && currentDep.optional && currentDep.modId) {
-      const lower = currentDep.modId.toLowerCase();
-      if (!['minecraft', 'forge', 'neoforge', 'java'].includes(lower)) {
-        optionalDeps.push(currentDep.modId);
-      }
-    }
-    currentDep = null;
-  };
-
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, '').trim();
-    if (!line) continue;
-    if (line.startsWith('[[') && line.endsWith(']]')) {
-      flushDep();
-      section = line.slice(2, -2).trim();
-      if (section.startsWith('dependencies')) currentDep = { modId: '', optional: false };
-      continue;
-    }
-    if (line.startsWith('[') && line.endsWith(']')) {
-      flushDep();
-      section = line.slice(1, -1).trim();
-      continue;
-    }
-    const match = /^([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))/.exec(line);
-    if (!match) continue;
-    const key = match[1];
-    const val = match[2] ?? match[3] ?? match[4] ?? '';
-
-    if (key === 'modLoader' && /neoforge/i.test(val)) isNeoForge = true;
-    if (section === 'mods') {
-      if (key === 'modId' && val) modIds.push(val);
-      if (key === 'version' && !version && val) version = val;
-      if (key === 'displayName' && !displayName && val) displayName = val;
-    } else if (section.startsWith('dependencies')) {
-      if (!currentDep) currentDep = { modId: '', optional: false };
-      if (key === 'modId') {
-        currentDep.modId = val;
-        if (val.toLowerCase() === 'neoforge') isNeoForge = true;
-      } else if (key === 'mandatory' && val.toLowerCase() === 'false') {
-        currentDep.optional = true;
-      } else if (key === 'type' && val.toLowerCase() === 'optional') {
-        currentDep.optional = true;
-      } else if (key === 'versionRange' && currentDep.modId.toLowerCase() === 'minecraft' && !mcVersionRange) {
-        mcVersionRange = val;
-      }
-    }
+  if (file === 'profile.json') {
+    if (typeof root.game_version !== 'string' && typeof root.loader !== 'string') return null;
+    const loader = fields.text(root.loader, 'loader') || '';
+    return sure({ ...base, kind: 'modpack_instance', loader: loader === 'vanilla' ? 'vanilla' : loaderNamed(loader), loaderVersion: fields.text(root.loader_version, 'loader_version'), mcVersion: fields.text(root.game_version, 'game_version'), displayName: fields.text(root.name, 'name') || folderName, markers: [file], notes: ['Modrinth instance'] }, fields.problems);
   }
-  flushDep();
-  return { modIds: [...new Set(modIds)], version, displayName, mcVersionRange, isNeoForge, optionalDeps: [...new Set(optionalDeps)] };
+  // ATLauncher
+  const launcher = record(root.launcher), version = record(launcher?.loaderVersion);
+  if (!launcher || (typeof root.id !== 'string' && typeof launcher.version !== 'string')) return null;
+  return sure({ ...base, kind: 'modpack_instance', loader: version ? loaderNamed(fields.text(version.type, 'loaderVersion.type') || '') : 'vanilla', loaderVersion: fields.text(version?.version, 'loaderVersion.version'), mcVersion: fields.text(root.id, 'id'), displayName: fields.text(launcher.name, 'launcher.name') || folderName, markers: [file], notes: ['ATLauncher instance'] }, fields.problems);
 }
 
-/** Parses `META-INF/MANIFEST.MF` headers (with line-continuation unfolding). */
-export function parseManifestMf(content: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  const unfolded = content.replace(/\r?\n[ \t]+/g, '');
-  for (const line of unfolded.split(/\r?\n/)) {
-    const idx = line.indexOf(':');
-    if (idx <= 0) continue;
-    const key = line.slice(0, idx).trim();
-    const val = line.slice(idx + 1).trim();
-    if (key) out[key] = val;
-  }
-  return out;
+/** The folder that holds mods, config and logs: the launcher's own folder, or the game folder inside it. */
+async function gameFolder(root: ConfinedRoot, signal?: AbortSignal): Promise<{ gameRoot: string | null; choices: string[] }> {
+  const holdsGame = async (path: string) => { for (const name of ['mods', 'config', 'options.txt', 'logs', 'resourcepacks', 'saves']) { const kind = await root.kind(path ? path + '/' + name : name, signal); if (kind === 'folder' || kind === 'file') return true; } return false; };
+  const nested: string[] = [];
+  for (const name of ['.minecraft', 'minecraft']) if (await root.isFolder(name, signal)) nested.push(name);
+  const used: string[] = []; for (const name of ['', ...nested]) if (await holdsGame(name)) used.push(name);
+  if (used.length === 1) return { gameRoot: used[0], choices: [] };
+  if (used.length > 1) return { gameRoot: null, choices: used };
+  return nested.length === 1 ? { gameRoot: nested[0], choices: [] } : nested.length ? { gameRoot: null, choices: nested } : { gameRoot: '', choices: [] };
 }
 
-/** Parses `pack.mcmeta` leniently (tolerates trailing commas / comments). */
-export function parsePackMcmeta(content: string): { packFormat: number | null; description: string | null } {
+async function detectArchive(root: ConfinedRoot, base: TargetIdentity, signal?: AbortSignal): Promise<TargetIdentity> {
+  const name = basename(root.path), extension = extname(name).toLowerCase();
+  if (extension !== '.mrpack' && extension !== '.zip') return base;
   try {
-    const clean = content
-      .replace(/^\uFEFF/, '')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/(^|[^:])\/\/.*$/gm, '$1')
-      .replace(/,\s*([}\]])/g, '$1');
-    const parsed = JSON.parse(clean);
-    const pack = parsed?.pack || {};
-    const fmt = typeof pack.pack_format === 'number'
-      ? Math.trunc(pack.pack_format)
-      : Array.isArray(pack.min_format) && typeof pack.min_format[0] === 'number'
-        ? Math.trunc(pack.min_format[0])
-        : typeof pack.min_format === 'number'
-          ? Math.trunc(pack.min_format)
-          : null;
-    const desc = typeof pack.description === 'string'
-      ? pack.description
-      : typeof pack.description?.text === 'string'
-        ? pack.description.text
-        : null;
-    return { packFormat: fmt, description: desc };
-  } catch {
-    return { packFormat: null, description: null };
-  }
-}
-
-/** Parses a mod JAR's metadata & SHA-256 without loading the full archive into memory. */
-export async function inspectJarMetadata(jarPath: string, signal?: AbortSignal): Promise<JarModMetadata> {
-  const fileName = basename(jarPath);
-  const aux = classifyAuxiliaryJar(fileName);
-  const hashed = await sha256File(jarPath, signal);
-  const meta: JarModMetadata = {
-    path: jarPath,
-    fileName,
-    size: hashed.size,
-    mtimeMs: hashed.mtimeMs,
-    sha256: hashed.sha256,
-    loader: 'unknown',
-    modIds: [],
-    primaryModId: null,
-    version: null,
-    displayName: null,
-    mcVersionRange: null,
-    packFormat: null,
-    hasBuiltinPacks: [],
-    isAuxiliary: aux.isAuxiliary,
-    auxiliaryReason: aux.reason,
-  };
-
-  try {
-    const { entries, contents } = await readZipEntries(
-      jarPath,
-      entry =>
-        entry.name === 'META-INF/neoforge.mods.toml' ||
-        entry.name === 'META-INF/mods.toml' ||
-        entry.name === 'fabric.mod.json' ||
-        entry.name === 'quilt.mod.json' ||
-        entry.name === 'META-INF/MANIFEST.MF' ||
-        entry.name === 'pack.mcmeta',
-      { maxBytes: 512 * 1024, maxEntries: 12, signal },
-    );
-
-    // Detect embedded builtin packs (`builtin_packs/<name>/pack.mcmeta` or `resourcepacks/<name>/pack.mcmeta`)
-    const builtinSet = new Set<string>();
-    for (const entry of entries) {
-      const m = /^(?:builtin_packs|resourcepacks|datapacks)\/([^/]+)\/pack\.mcmeta$/.exec(entry.name);
-      if (m) builtinSet.add(m[1]);
-    }
-    meta.hasBuiltinPacks = [...builtinSet].sort();
-
-    const manifestBuf = contents.get('META-INF/MANIFEST.MF');
-    const manifest = manifestBuf ? parseManifestMf(manifestBuf.toString('utf8')) : {};
-    const manifestVersion = manifest['Implementation-Version'] || manifest['Specification-Version'] || null;
-
-    if (contents.has('META-INF/neoforge.mods.toml')) {
-      const parsed = parseModsToml(contents.get('META-INF/neoforge.mods.toml')!.toString('utf8'));
-      meta.loader = 'neoforge';
-      meta.modIds = parsed.modIds;
-      meta.primaryModId = parsed.modIds[0] || null;
-      meta.displayName = parsed.displayName;
-      meta.mcVersionRange = parsed.mcVersionRange;
-      meta.version = parsed.version === '${file.jarVersion}' ? manifestVersion : (parsed.version || manifestVersion);
-    } else if (contents.has('META-INF/mods.toml')) {
-      const parsed = parseModsToml(contents.get('META-INF/mods.toml')!.toString('utf8'));
-      meta.loader = parsed.isNeoForge ? 'neoforge' : 'forge';
-      meta.modIds = parsed.modIds;
-      meta.primaryModId = parsed.modIds[0] || null;
-      meta.displayName = parsed.displayName;
-      meta.mcVersionRange = parsed.mcVersionRange;
-      meta.version = parsed.version === '${file.jarVersion}' ? manifestVersion : (parsed.version || manifestVersion);
-    } else if (contents.has('fabric.mod.json')) {
-      try {
-        const parsed = JSON.parse(contents.get('fabric.mod.json')!.toString('utf8'));
-        meta.loader = 'fabric';
-        if (typeof parsed.id === 'string' && parsed.id) meta.modIds = [parsed.id];
-        meta.primaryModId = meta.modIds[0] || null;
-        meta.version = typeof parsed.version === 'string' ? parsed.version : manifestVersion;
-        meta.displayName = typeof parsed.name === 'string' ? parsed.name : null;
-        if (typeof parsed.depends?.minecraft === 'string') meta.mcVersionRange = parsed.depends.minecraft;
-      } catch {}
-    } else if (contents.has('quilt.mod.json')) {
-      try {
-        const parsed = JSON.parse(contents.get('quilt.mod.json')!.toString('utf8'));
-        meta.loader = 'quilt';
-        const q = parsed.quilt_loader || {};
-        if (typeof q.id === 'string' && q.id) meta.modIds = [q.id];
-        meta.primaryModId = meta.modIds[0] || null;
-        meta.version = typeof q.version === 'string' ? q.version : manifestVersion;
-        meta.displayName = typeof q.metadata?.name === 'string' ? q.metadata.name : null;
-      } catch {}
-    }
-
-    if (contents.has('pack.mcmeta')) {
-      meta.packFormat = parsePackMcmeta(contents.get('pack.mcmeta')!.toString('utf8')).packFormat;
-    }
+    return await withZip(root, '', async archive => {
+      const read = async (file: string) => archive.has(file) ? (await archive.read(file, 1024 * 1024)).toString('utf8') : null;
+      const index = await read('modrinth.index.json');
+      if (index !== null) {
+        const parsed = parseJson(index), value = record(parsed.value), fields = new Fields('modrinth.index.json');
+        if (!value) return { ...base, kind: 'pack_archive', displayName: name, markers: ['modrinth.index.json'], confidence: 'partial', notes: located('modrinth.index.json', parsed) };
+        const deps = record(value.dependencies) || {}, kinds: [string, LoaderKind][] = [['neoforge', 'neoforge'], ['forge', 'forge'], ['fabric-loader', 'fabric'], ['quilt-loader', 'quilt']], loader = kinds.find(([key]) => deps[key] !== undefined);
+        return { ...sure({ ...base, kind: 'pack_archive', loader: loader ? loader[1] : 'vanilla', loaderVersion: loader ? fields.text(deps[loader[0]], loader[0]) : null, mcVersion: fields.text(deps.minecraft, 'dependencies.minecraft'), displayName: fields.text(value.name, 'name') || name, version: fields.text(value.versionId, 'versionId'),
+          markers: ['modrinth.index.json'], notes: [`Modrinth .mrpack archive (${Array.isArray(value.files) ? value.files.length : 0} declared files, not included in the archive)`] }, fields.problems), capabilities: ['resources', 'content'] };
+      }
+      const manifest = await read('manifest.json');
+      if (manifest !== null) {
+        const parsed = parseJson(manifest), value = record(parsed.value), game = record(value?.minecraft), fields = new Fields('manifest.json');
+        if (value && game && Array.isArray(game.modLoaders)) {
+          const loaders = game.modLoaders.map(record).filter(Boolean) as Record<string, any>[], id = fields.text((loaders.find(item => item.primary === true) || loaders[0])?.id, 'minecraft.modLoaders.id') || '';
+          return { ...sure({ ...base, kind: 'pack_archive', loader: loaderNamed(id.split('-')[0]), loaderVersion: id.includes('-') ? id.slice(id.indexOf('-') + 1) : null, mcVersion: fields.text(game.version, 'minecraft.version'), displayName: fields.text(value.name, 'name') || name, version: fields.text(value.version, 'version'),
+            markers: ['manifest.json'], notes: [`CurseForge export archive (${Array.isArray(value.files) ? value.files.length : 0} declared mods, not included in the archive)`] }, fields.problems), capabilities: ['resources', 'content'] };
+        }
+      }
+      const mcmeta = await read('pack.mcmeta');
+      if (mcmeta !== null) {
+        const meta = readPackMeta(mcmeta), assets = archive.entries.some(entry => entry.name.startsWith('assets/')), data = archive.entries.some(entry => entry.name.startsWith('data/'));
+        return { ...base, kind: data && !assets ? 'data_pack' : 'resource_pack', loader: 'vanilla', displayName: meta.description || name, packFormat: meta.packFormat, markers: ['pack.mcmeta', ...(assets ? ['assets/'] : []), ...(data ? ['data/'] : [])], confidence: meta.ok ? 'verified' : 'partial',
+          notes: [...(assets && data ? ['Contains both assets/ and data/'] : []), ...meta.diagnostics.slice(0, 2).map(item => `pack.mcmeta:${item.line}: ${item.message}`)], capabilities: ['resources', 'content'] };
+      }
+      return base;
+    }, signal);
   } catch (error: any) {
-    if (error?.name === 'AbortError' || signal?.aborted) throw error;
-    meta.zipError = error instanceof ZipSecurityError ? `${error.code}: ${error.message}` : String(error?.message || error);
+    if (!(error instanceof ZipSecurityError) && !(error instanceof ReadRefusal)) throw error;
+    return { ...base, notes: [`Archive could not be inspected safely: ${error.message}`] };
   }
-
-  return meta;
 }
 
-function detectLoaderFromGradleText(text: string): { loader: LoaderKind; notes: string[] } {
-  const notes: string[] = [];
-  const hasNeo = /net\.neoforged\.(moddev|gradle)|neoforge|neo_version|neoforge_version/i.test(text);
-  const hasForge = /net\.minecraftforge\.gradle|forgegradle|forge_version|minecraftforge/i.test(text);
-  const hasFabric = /fabric-loom|net\.fabricmc|fabric_version|loader_version/i.test(text);
-  const hasQuilt = /org\.quiltmc\.loom|quilt_loader/i.test(text);
-  const hasArchitectury = /architectury-plugin|dev\.architectury/i.test(text);
-  if (hasArchitectury) notes.push('Architectury multi-loader build markers detected');
-  const count = [hasNeo, hasForge, hasFabric, hasQuilt].filter(Boolean).length;
-  if (count > 1) return { loader: 'mixed', notes };
-  if (hasNeo) return { loader: 'neoforge', notes };
-  if (hasForge) return { loader: 'forge', notes };
-  if (hasFabric) return { loader: 'fabric', notes };
-  if (hasQuilt) return { loader: 'quilt', notes };
-  return { loader: 'unknown', notes };
-}
-
-function parseJavaVersion(buildText: string, props: Record<string, string>): number | null {
-  for (const key of ['java_version', 'javaVersion', 'minecraft_java']) {
-    const n = Number(props[key]);
-    if (Number.isInteger(n) && n >= 8 && n <= 30) return n;
-  }
-  const m = /JavaLanguageVersion\.of\(\s*(\d{1,2})\s*\)|sourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_)?(\d{1,2})/i.exec(buildText);
-  if (m) {
-    const n = Number(m[1] || m[2]);
-    if (Number.isInteger(n) && n >= 8 && n <= 30) return n;
-  }
-  return null;
-}
-
-async function inspectModMetadataDir(
-  dirPath: string,
-  props: Record<string, string>,
-): Promise<{
-  loader: LoaderKind;
-  modIds: string[];
-  displayName: string | null;
-  version: string | null;
-  packFormat: number | null;
-  markers: string[];
-  optionalDeps: string[];
-}> {
-  const resDir = join(dirPath, 'src', 'main', 'resources');
-  const markers: string[] = [];
-  let loader: LoaderKind = 'unknown';
-  const modIds: string[] = [];
-  const optionalDeps: string[] = [];
-  let displayName: string | null = null;
-  let version: string | null = null;
-  let packFormat: number | null = null;
-
-  const neoToml = await readTextBounded(join(resDir, 'META-INF', 'neoforge.mods.toml'));
-  if (neoToml) {
-    markers.push('META-INF/neoforge.mods.toml');
-    const parsed = parseModsToml(neoToml);
-    loader = 'neoforge';
-    modIds.push(...parsed.modIds.map(id => resolvePlaceholder(id, props) || id));
-    optionalDeps.push(...parsed.optionalDeps);
-    displayName = resolvePlaceholder(parsed.displayName, props);
-    version = resolvePlaceholder(parsed.version, props);
-  }
-
-  const forgeToml = await readTextBounded(join(resDir, 'META-INF', 'mods.toml'));
-  if (forgeToml) {
-    markers.push('META-INF/mods.toml');
-    const parsed = parseModsToml(forgeToml);
-    if (loader === 'unknown') loader = parsed.isNeoForge ? 'neoforge' : 'forge';
-    modIds.push(...parsed.modIds.map(id => resolvePlaceholder(id, props) || id));
-    optionalDeps.push(...parsed.optionalDeps);
-    if (!displayName) displayName = resolvePlaceholder(parsed.displayName, props);
-    if (!version) version = resolvePlaceholder(parsed.version, props);
-  }
-
-  const fabricJson = await readTextBounded(join(resDir, 'fabric.mod.json'));
-  if (fabricJson) {
-    markers.push('fabric.mod.json');
-    try {
-      const parsed = JSON.parse(fabricJson);
-      if (loader === 'unknown') loader = 'fabric';
-      else loader = 'mixed';
-      if (typeof parsed.id === 'string' && parsed.id) modIds.push(resolvePlaceholder(parsed.id, props) || parsed.id);
-      if (parsed.suggests && typeof parsed.suggests === 'object') {
-        optionalDeps.push(...Object.keys(parsed.suggests));
-      }
-      if (!displayName && typeof parsed.name === 'string') displayName = resolvePlaceholder(parsed.name, props);
-      if (!version && typeof parsed.version === 'string') version = resolvePlaceholder(parsed.version, props);
-    } catch {}
-  }
-
-  const quiltJson = await readTextBounded(join(resDir, 'quilt.mod.json'));
-  if (quiltJson) {
-    markers.push('quilt.mod.json');
-    try {
-      const parsed = JSON.parse(quiltJson);
-      if (loader === 'unknown') loader = 'quilt';
-      else loader = 'mixed';
-      const q = parsed.quilt_loader || {};
-      if (typeof q.id === 'string' && q.id) modIds.push(resolvePlaceholder(q.id, props) || q.id);
-      if (!displayName && typeof q.metadata?.name === 'string') displayName = resolvePlaceholder(q.metadata.name, props);
-      if (!version && typeof q.version === 'string') version = resolvePlaceholder(q.version, props);
-    } catch {}
-  }
-
-  const packMcmeta = await readTextBounded(join(resDir, 'pack.mcmeta'));
-  if (packMcmeta) {
-    packFormat = parsePackMcmeta(packMcmeta).packFormat;
-  }
-
-  return { loader, modIds: [...new Set(modIds)], displayName, version, packFormat, markers, optionalDeps: [...new Set(optionalDeps)] };
-}
-
-/**
- * Inspects a directory or pack archive (`.mrpack`, `.zip`) strictly using structural markers.
- * Never spawns Gradle/JVM and never writes anything to disk.
- */
-export async function detectMinecraftTarget(rawTargetPath: string, signal?: AbortSignal): Promise<TargetIdentity> {
+export async function detectIn(root: ConfinedRoot, signal?: AbortSignal): Promise<TargetIdentity> {
   signal?.throwIfAborted();
-  const rootPath = await realpath(rawTargetPath);
-  const info = await stat(rootPath);
+  const base = empty(root.path);
+  if (root.isFile) return await detectArchive(root, base, signal);
+  const folderName = basename(root.path), notes: string[] = [];
+  const read = async (file: string, max = 512 * 1024) => await root.optional(file, max, signal, problem => notes.push(problem.message));
+  const finish = (identity: TargetIdentity) => ({ ...identity, notes: [...identity.notes, ...notes].slice(0, 24) });
 
-  const empty: TargetIdentity = {
-    schema: 1,
-    rootPath,
-    kind: 'general_folder',
-    loader: 'unknown',
-    loaderVersion: null,
-    mcVersion: null,
-    modId: null,
-    modIds: [],
-    displayName: null,
-    version: null,
-    packFormat: null,
-    javaVersion: null,
-    subprojects: [],
-    markers: [],
-    confidence: 'none',
-    notes: [],
+  const instance = async (identity: TargetIdentity) => {
+    const game = await gameFolder(root, signal), at = game.gameRoot ? game.gameRoot + '/' : '';
+    const marker = await root.isFolder(at + 'mods', signal) ? [at + 'mods/'] : [];
+    return finish({ ...identity, gameRoot: game.gameRoot, ...(game.choices.length ? { gameRootChoices: game.choices } : {}), markers: [...identity.markers, ...marker], capabilities: ['parity_target', 'resources', 'logs', 'content'],
+      confidence: game.gameRoot === null ? 'partial' : identity.confidence, notes: [...identity.notes, ...(game.gameRoot === null ? [`Several folders could hold the game: ${game.choices.map(name => name || 'the instance folder itself').join(', ')}`] : game.gameRoot ? [`Game files are in ${game.gameRoot}/`] : [])] });
   };
-
-  // 1. Archive file (.mrpack / CurseForge export .zip / standalone resource/data pack .zip)
-  if (info.isFile()) {
-    const ext = extname(rootPath).toLowerCase();
-    if (ext !== '.mrpack' && ext !== '.zip') return empty;
-    try {
-      const { entries, contents } = await readZipEntries(
-        rootPath,
-        e => e.name === 'modrinth.index.json' || e.name === 'manifest.json' || e.name === 'pack.mcmeta',
-        { maxBytes: 1024 * 1024, maxEntries: 4, signal },
-      );
-      if (contents.has('modrinth.index.json')) {
-        const idx = JSON.parse(contents.get('modrinth.index.json')!.toString('utf8'));
-        const deps = idx.dependencies || {};
-        const loader: LoaderKind = deps.neoforge ? 'neoforge' : deps.forge ? 'forge' : deps['fabric-loader'] ? 'fabric' : deps['quilt-loader'] ? 'quilt' : 'unknown';
-        const loaderVersion = deps.neoforge || deps.forge || deps['fabric-loader'] || deps['quilt-loader'] || null;
-        return {
-          ...empty,
-          kind: 'pack_archive',
-          loader,
-          loaderVersion: typeof loaderVersion === 'string' ? loaderVersion : null,
-          mcVersion: typeof deps.minecraft === 'string' ? deps.minecraft : null,
-          displayName: typeof idx.name === 'string' ? idx.name : basename(rootPath),
-          version: typeof idx.versionId === 'string' ? idx.versionId : null,
-          markers: ['modrinth.index.json'],
-          confidence: 'verified',
-          notes: [`Modrinth .mrpack archive (${Array.isArray(idx.files) ? idx.files.length : 0} declared files)`],
-        };
-      }
-      if (contents.has('manifest.json')) {
-        const manifest = JSON.parse(contents.get('manifest.json')!.toString('utf8'));
-        if (manifest?.minecraft && Array.isArray(manifest?.minecraft?.modLoaders)) {
-          const primaryLoader = String(manifest.minecraft.modLoaders.find((l: any) => l?.primary)?.id || manifest.minecraft.modLoaders[0]?.id || '');
-          const loader: LoaderKind = primaryLoader.startsWith('neoforge-') ? 'neoforge'
-            : primaryLoader.startsWith('forge-') ? 'forge'
-              : primaryLoader.startsWith('fabric-') ? 'fabric'
-                : primaryLoader.startsWith('quilt-') ? 'quilt' : 'unknown';
-          const loaderVersion = primaryLoader.includes('-') ? primaryLoader.slice(primaryLoader.indexOf('-') + 1) : null;
-          return {
-            ...empty,
-            kind: 'pack_archive',
-            loader,
-            loaderVersion,
-            mcVersion: typeof manifest.minecraft.version === 'string' ? manifest.minecraft.version : null,
-            displayName: typeof manifest.name === 'string' ? manifest.name : basename(rootPath),
-            version: typeof manifest.version === 'string' ? manifest.version : null,
-            markers: ['manifest.json'],
-            confidence: 'verified',
-            notes: [`CurseForge export archive (${Array.isArray(manifest.files) ? manifest.files.length : 0} declared mods)`],
-          };
-        }
-      }
-      if (contents.has('pack.mcmeta')) {
-        const pack = parsePackMcmeta(contents.get('pack.mcmeta')!.toString('utf8'));
-        const hasAssets = entries.some(e => e.name.startsWith('assets/'));
-        const hasData = entries.some(e => e.name.startsWith('data/'));
-        return {
-          ...empty,
-          kind: hasData && !hasAssets ? 'data_pack' : 'resource_pack',
-          loader: 'vanilla',
-          displayName: pack.description || basename(rootPath),
-          packFormat: pack.packFormat,
-          markers: ['pack.mcmeta', ...(hasAssets ? ['assets/'] : []), ...(hasData ? ['data/'] : [])],
-          confidence: 'verified',
-          notes: [],
-        };
-      }
-    } catch (error: any) {
-      if (signal?.aborted) throw error;
-      return { ...empty, notes: [`Archive could not be inspected safely: ${String(error?.message || error)}`] };
-    }
-    return empty;
+  for (const file of ['minecraftinstance.json', 'mmc-pack.json', 'profile.json', 'instance.json']) {
+    const content = await read(file, file === 'minecraftinstance.json' ? 32 * 1024 * 1024 : 4 * 1024 * 1024);
+    if (content === null || (file === 'profile.json' && !await root.isFolder('mods', signal))) continue;
+    const identity = launcherManifest(base, file, content.length > 8 * 1024 * 1024 ? trimAddons(content) : content, folderName);
+    if (identity) return await instance(identity);
+  }
+  const build = await root.hasFile('build.gradle', signal) || await root.hasFile('build.gradle.kts', signal) || await root.hasFile('settings.gradle', signal) || await root.hasFile('settings.gradle.kts', signal);
+  if (!build && await root.isFolder('mods', signal)) {
+    const markers = []; if (await root.isFolder('config', signal)) markers.push('config/'); if (await root.hasFile('options.txt', signal)) markers.push('options.txt'); if (await root.hasFile('server.properties', signal)) markers.push('server.properties');
+    if (markers.length) return await instance({ ...base, kind: 'modpack_instance', displayName: folderName, markers, confidence: 'partial', notes: ['Generic Minecraft instance layout (no launcher manifest found)'] });
   }
 
-  if (!info.isDirectory()) return empty;
-
-  // 2. Check CurseForge / Modrinth / Prism / MultiMC modpack instance markers
-  const cfInstanceText = await readTextBounded(join(rootPath, 'minecraftinstance.json'), 4 * 1024 * 1024);
-  if (cfInstanceText) {
-    try {
-      const cf = JSON.parse(cfInstanceText);
-      const loaderName = String(cf.baseModLoader?.name || cf.baseModLoader?.forgeVersion || '');
-      const loader: LoaderKind = /neoforge/i.test(loaderName) ? 'neoforge'
-        : /forge/i.test(loaderName) ? 'forge'
-          : /fabric/i.test(loaderName) ? 'fabric'
-            : /quilt/i.test(loaderName) ? 'quilt' : 'unknown';
-      const loaderVersion = typeof cf.baseModLoader?.forgeVersion === 'string'
-        ? cf.baseModLoader.forgeVersion
-        : loaderName.includes('-') ? loaderName.slice(loaderName.indexOf('-') + 1) : null;
-      const mcVersion = typeof cf.gameVersion === 'string' ? cf.gameVersion
-        : typeof cf.baseModLoader?.minecraftVersion === 'string' ? cf.baseModLoader.minecraftVersion : null;
-      const addonCount = Array.isArray(cf.installedAddons) ? cf.installedAddons.length : null;
-      return {
-        ...empty,
-        kind: 'modpack_instance',
-        loader,
-        loaderVersion,
-        mcVersion,
-        displayName: typeof cf.name === 'string' ? cf.name : basename(rootPath),
-        version: typeof cf.installedModpack?.installedFile?.displayName === 'string' ? cf.installedModpack.installedFile.displayName : null,
-        markers: ['minecraftinstance.json', ...(existsSync(join(rootPath, 'mods')) ? ['mods/'] : [])],
-        confidence: 'verified',
-        notes: addonCount !== null ? [`CurseForge instance (${addonCount} tracked addons)`] : ['CurseForge instance'],
-      };
-    } catch {
-      return {
-        ...empty,
-        kind: 'modpack_instance',
-        displayName: basename(rootPath),
-        markers: ['minecraftinstance.json'],
-        confidence: 'partial',
-        notes: ['minecraftinstance.json present but could not be parsed cleanly'],
-      };
-    }
+  const project = await readProject(root, { signal }), main = project.modules[0], children = project.modules.slice(1).filter(module => module.loader !== 'unknown' && (module.descriptors.length || module.plugins.length || module.loaderEvidence.length) && (module.descriptors.some(item => item.view === 'source') || module.role === 'loader'));
+  const described = main.descriptors.some(item => item.view === 'source');
+  if (described || children.length || (project.hasBuild && main.loader !== 'unknown')) {
+    const kinds = new Set(children.map(module => module.loader));
+    let loader = main.loader;
+    if (!described && kinds.size) loader = kinds.size > 1 ? 'mixed' : [...kinds][0];
+    else if (described && [...kinds].some(kind => kind !== loader)) loader = 'mixed';
+    const owner = !described && loader !== 'mixed' && children.length ? children.find(module => module.loader === loader)! : main;
+    const modIds = [...new Set([...main.modIds, ...children.flatMap(module => module.modIds), ...(project.properties.mod_id && !project.properties.mod_id.includes('${') ? [project.properties.mod_id] : [])])];
+    const optional = [...new Set([main, ...children].flatMap(module => module.descriptors.filter(item => item.view === 'source').flatMap(item => item.descriptor.dependencies)).filter(item => item.relation === 'optional' && !['minecraft', 'forge', 'neoforge', 'java', 'fabricloader', 'quilt_loader'].includes(item.modId.toLowerCase())).map(item => fill(item.modId, { values: project.properties })))];
+    const mcVersion = main.mcVersion?.value || children.find(module => module.mcVersion)?.mcVersion?.value || null;
+    const invalid = project.modules.flatMap(module => module.descriptors.filter(item => item.view === 'source' && !item.descriptor.ok).flatMap(item => item.descriptor.diagnostics.filter(diagnostic => diagnostic.severity === 'error').slice(0, 1).map(diagnostic => `${item.descriptor.file}:${diagnostic.line}: ${diagnostic.message}`)));
+    const conflicts = project.modules.filter(module => module.conflict).flatMap(module => module.unresolved.slice(-1));
+    return finish({
+      ...base, kind: 'mod_repo', loader, loaderVersion: owner.loaderVersion?.value || (loader !== 'mixed' ? children.find(module => module.loader === loader)?.loaderVersion?.value : null) || null, mcVersion, modId: modIds[0] || null, modIds,
+      displayName: main.displayName || children.find(module => module.displayName)?.displayName || folderName, version: main.modVersion?.value || children.find(module => module.modVersion)?.modVersion?.value || null, packFormat: main.packFormat ?? children.find(module => module.packFormat !== null)?.packFormat ?? null,
+      javaVersion: main.javaVersion?.value ?? children.find(module => module.javaVersion)?.javaVersion?.value ?? null,
+      subprojects: children.map((module): ModSubproject => ({ name: module.name, path: module.path, loader: module.loader, mcVersion: module.mcVersion?.value || null, loaderVersion: module.loaderVersion?.value || null, modIds: module.modIds })),
+      markers: project.markers, ...(optional.length ? { optionalDeps: optional } : {}), confidence: (described || children.length) && !invalid.length && !conflicts.length ? 'verified' : 'partial',
+      notes: [...(project.architectury ? ['Architectury multi-loader build markers detected'] : []), ...(mcVersion && /^2[6-9]\./.test(mcVersion) ? [`Minecraft ${mcVersion} unobfuscated modern target detected`] : []), ...invalid, ...conflicts, ...project.unresolved.slice(0, 6)],
+      gameRoot: '', capabilities: ['parity_source', 'resources', 'content', 'release'],
+    });
   }
 
-  // Prism / MultiMC (`mmc-pack.json` + `instance.cfg`) or Modrinth app (`profile.json` + `mods/`)
-  const mmcPackText = await readTextBounded(join(rootPath, 'mmc-pack.json'));
-  if (mmcPackText) {
-    try {
-      const mmc = JSON.parse(mmcPackText);
-      const comps: any[] = Array.isArray(mmc.components) ? mmc.components : [];
-      const mc = comps.find(c => c.uid === 'net.minecraft');
-      const neo = comps.find(c => c.uid === 'net.neoforged');
-      const forge = comps.find(c => c.uid === 'net.minecraftforge');
-      const fabric = comps.find(c => c.uid === 'net.fabricmc.fabric-loader');
-      const quilt = comps.find(c => c.uid === 'org.quiltmc.quilt-loader');
-      const loader: LoaderKind = neo ? 'neoforge' : forge ? 'forge' : fabric ? 'fabric' : quilt ? 'quilt' : 'vanilla';
-      const loaderVersion = (neo || forge || fabric || quilt)?.version || null;
-      return {
-        ...empty,
-        kind: 'modpack_instance',
-        loader,
-        loaderVersion,
-        mcVersion: mc?.version || null,
-        displayName: basename(rootPath),
-        markers: ['mmc-pack.json'],
-        confidence: 'verified',
-        notes: ['Prism/MultiMC instance'],
-      };
-    } catch {}
+  const mcmeta = await read('pack.mcmeta', 256 * 1024);
+  if (mcmeta !== null) {
+    const meta = readPackMeta(mcmeta), assets = await root.isFolder('assets', signal), data = await root.isFolder('data', signal);
+    return finish({ ...base, kind: data && !assets ? 'data_pack' : 'resource_pack', loader: 'vanilla', displayName: meta.description || folderName, packFormat: meta.packFormat, markers: ['pack.mcmeta', ...(assets ? ['assets/'] : []), ...(data ? ['data/'] : [])], confidence: meta.ok ? 'verified' : 'partial',
+      notes: [...(assets && data ? ['Contains both assets/ and data/ directories'] : []), ...meta.diagnostics.filter(item => item.severity === 'error').slice(0, 2).map(item => `pack.mcmeta:${item.line}: ${item.message}`)], gameRoot: '', capabilities: ['resources', 'content'] });
   }
+  return finish(base);
+}
+/** CurseForge writes every tracked file into its manifest. Only the header fields before that list are needed. */
+function trimAddons(content: string) {
+  try { const value = JSON.parse(content); return JSON.stringify({ name: value.name, gameVersion: value.gameVersion, baseModLoader: value.baseModLoader && { name: value.baseModLoader.name, forgeVersion: value.baseModLoader.forgeVersion, minecraftVersion: value.baseModLoader.minecraftVersion }, installedAddons: Array.isArray(value.installedAddons) ? new Array(value.installedAddons.length).fill(0) : undefined, installedModpack: value.installedModpack && { installedFile: { displayName: value.installedModpack.installedFile?.displayName } } }); }
+  catch { return content.slice(0, 1024); }
+}
 
-  const profileText = await readTextBounded(join(rootPath, 'profile.json'));
-  if (profileText && existsSync(join(rootPath, 'mods'))) {
-    try {
-      const prof = JSON.parse(profileText);
-      if (typeof prof.game_version === 'string' || typeof prof.loader === 'string') {
-        const l = String(prof.loader || '').toLowerCase();
-        const loader: LoaderKind = l.includes('neoforge') ? 'neoforge' : l.includes('forge') ? 'forge' : l.includes('fabric') ? 'fabric' : l.includes('quilt') ? 'quilt' : 'unknown';
-        return {
-          ...empty,
-          kind: 'modpack_instance',
-          loader,
-          loaderVersion: typeof prof.loader_version === 'string' ? prof.loader_version : null,
-          mcVersion: typeof prof.game_version === 'string' ? prof.game_version : null,
-          displayName: typeof prof.name === 'string' ? prof.name : basename(rootPath),
-          markers: ['profile.json', 'mods/'],
-          confidence: 'verified',
-          notes: ['Modrinth instance'],
-        };
-      }
-    } catch {}
-  }
-
-  // Generic instance layout: mods/ + (config/ or options.txt) without build.gradle
-  const hasGradleBuild = existsSync(join(rootPath, 'build.gradle')) || existsSync(join(rootPath, 'build.gradle.kts')) || existsSync(join(rootPath, 'settings.gradle')) || existsSync(join(rootPath, 'settings.gradle.kts'));
-  if (!hasGradleBuild && existsSync(join(rootPath, 'mods')) && (existsSync(join(rootPath, 'config')) || existsSync(join(rootPath, 'options.txt')))) {
-    return {
-      ...empty,
-      kind: 'modpack_instance',
-      displayName: basename(rootPath),
-      markers: ['mods/', ...(existsSync(join(rootPath, 'config')) ? ['config/'] : []), ...(existsSync(join(rootPath, 'options.txt')) ? ['options.txt'] : [])],
-      confidence: 'partial',
-      notes: ['Generic Minecraft instance layout (no launcher manifest found)'],
-    };
-  }
-
-  // 3. Mod repository (Gradle + mod descriptor markers)
-  const propsText = await readTextBounded(join(rootPath, 'gradle.properties'));
-  const catalogText = await readTextBounded(join(rootPath, 'gradle', 'libs.versions.toml'));
-  const buildText = (await readTextBounded(join(rootPath, 'build.gradle'))) || (await readTextBounded(join(rootPath, 'build.gradle.kts'))) || '';
-  const settingsText = (await readTextBounded(join(rootPath, 'settings.gradle'))) || (await readTextBounded(join(rootPath, 'settings.gradle.kts'))) || '';
-  const props: Record<string, string> = {
-    ...(catalogText ? parseVersionCatalog(catalogText) : {}),
-    ...(propsText ? parseGradleProperties(propsText) : {}),
-  };
-
-  const rootMeta = await inspectModMetadataDir(rootPath, props);
-  const subprojects: ModSubproject[] = [];
-
-  // Scan top-level subprojects (Architectury / multi-loader / multi-version repos)
-  if (hasGradleBuild) {
-    const dirEntries = await readdir(rootPath, { withFileTypes: true }).catch(() => []);
-    for (const entry of dirEntries) {
-      if (!entry.isDirectory() || entry.name.startsWith('.') || ['build', 'run', 'runs', 'gradle', 'node_modules'].includes(entry.name)) continue;
-      const subDir = join(rootPath, entry.name);
-      const subPropsText = await readTextBounded(join(subDir, 'gradle.properties'));
-      const subProps = subPropsText ? { ...props, ...parseGradleProperties(subPropsText) } : props;
-      const subMeta = await inspectModMetadataDir(subDir, subProps);
-      const subBuild = (await readTextBounded(join(subDir, 'build.gradle'))) || (await readTextBounded(join(subDir, 'build.gradle.kts'))) || '';
-      const subGradleLoader = subBuild ? detectLoaderFromGradleText(subBuild).loader : 'unknown';
-      const subLoader = subMeta.loader !== 'unknown' ? subMeta.loader : subGradleLoader;
-      if (subMeta.markers.length > 0 || (subBuild && subLoader !== 'unknown')) {
-        const subMc = subProps.minecraft_version || subProps.mc_version || null;
-        const subLoaderVer = subLoader === 'neoforge' ? (subProps.neo_version || subProps.neoforge_version || null)
-          : subLoader === 'forge' ? (subProps.forge_version || null)
-            : subLoader === 'fabric' ? (subProps.fabric_version || subProps.loader_version || null)
-              : null;
-        subprojects.push({
-          name: entry.name,
-          path: entry.name,
-          loader: subLoader,
-          mcVersion: subMc,
-          loaderVersion: subLoaderVer,
-          modIds: subMeta.modIds,
-        });
-      }
-    }
-  }
-
-  const gradleCheck = detectLoaderFromGradleText(`${buildText}\n${settingsText}\n${propsText || ''}\n${catalogText || ''}`);
-  const isModRepo = rootMeta.markers.length > 0 || subprojects.length > 0 || (hasGradleBuild && gradleCheck.loader !== 'unknown');
-
-  if (isModRepo) {
-    const markers = [...rootMeta.markers];
-    if (existsSync(join(rootPath, 'build.gradle'))) markers.push('build.gradle');
-    if (existsSync(join(rootPath, 'build.gradle.kts'))) markers.push('build.gradle.kts');
-    if (propsText) markers.push('gradle.properties');
-    if (catalogText) markers.push('gradle/libs.versions.toml');
-
-    let loader: LoaderKind = rootMeta.loader !== 'unknown' ? rootMeta.loader : gradleCheck.loader;
-    if (subprojects.length > 1) {
-      const subLoaders = new Set(subprojects.map(s => s.loader).filter(l => l !== 'unknown'));
-      if (subLoaders.size > 1) loader = 'mixed';
-      else if (loader === 'unknown' && subLoaders.size === 1) loader = [...subLoaders][0];
-    }
-
-    const mcVersion = props.minecraft_version || props.mc_version || props.minecraft || subprojects.find(s => s.mcVersion)?.mcVersion || null;
-    const loaderVersion = loader === 'neoforge' ? (props.neo_version || props.neoforge_version || props.neoforge || null)
-      : loader === 'forge' ? (props.forge_version || props.forge || null)
-        : loader === 'fabric' ? (props.loader_version || props.fabric_loader_version || props.fabric_version || null)
-          : loader === 'quilt' ? (props.quilt_loader_version || null)
-            : null;
-    const allModIds = [...new Set([
-      ...rootMeta.modIds,
-      ...subprojects.flatMap(s => s.modIds),
-      ...(props.mod_id ? [props.mod_id] : []),
-    ])];
-    const modId = allModIds[0] || null;
-    const version = rootMeta.version && !rootMeta.version.includes('${') ? rootMeta.version : (props.mod_version || props.version || rootMeta.version || null);
-    const displayName = rootMeta.displayName && !rootMeta.displayName.includes('${') ? rootMeta.displayName : (props.mod_name || rootMeta.displayName || basename(rootPath));
-    const notes = [...gradleCheck.notes];
-    if (mcVersion && /^26\./.test(mcVersion)) notes.push(`Minecraft ${mcVersion} unobfuscated NeoForge/modern target detected`);
-
-    return {
-      schema: 1,
-      rootPath,
-      kind: 'mod_repo',
-      loader,
-      loaderVersion,
-      mcVersion,
-      modId,
-      modIds: allModIds,
-      displayName,
-      version,
-      packFormat: rootMeta.packFormat,
-      javaVersion: parseJavaVersion(buildText, props),
-      subprojects,
-      markers: [...new Set(markers)],
-      ...(rootMeta.optionalDeps.length ? { optionalDeps: rootMeta.optionalDeps } : {}),
-      confidence: rootMeta.markers.length > 0 || subprojects.length > 0 ? 'verified' : 'partial',
-      notes,
-    };
-  }
-
-  // 4. Standalone resource pack or data pack directory (`pack.mcmeta` at root)
-  const rootPackText = await readTextBounded(join(rootPath, 'pack.mcmeta'));
-  if (rootPackText) {
-    const pack = parsePackMcmeta(rootPackText);
-    const hasAssets = existsSync(join(rootPath, 'assets'));
-    const hasData = existsSync(join(rootPath, 'data'));
-    const kind = hasData && !hasAssets ? 'data_pack' : 'resource_pack';
-    return {
-      ...empty,
-      kind,
-      loader: 'vanilla',
-      displayName: pack.description || basename(rootPath),
-      packFormat: pack.packFormat,
-      markers: ['pack.mcmeta', ...(hasAssets ? ['assets/'] : []), ...(hasData ? ['data/'] : [])],
-      confidence: 'verified',
-      notes: hasAssets && hasData ? ['Contains both assets/ and data/ directories'] : [],
-    };
-  }
-
-  // 5. Non-Minecraft folder (Holdout 3: zero false positives from READMEs or prose)
-  return empty;
+export async function detectMinecraftTarget(target: string | ReadScope, signal?: AbortSignal): Promise<TargetIdentity> {
+  signal?.throwIfAborted();
+  const root = await ConfinedRoot.open(typeof target === 'string' ? await scopeOf(target) : target);
+  try { return await detectIn(root, signal); } finally { await root.close(); }
 }
 
 /**
- * Fast, synchronous, structural-marker-only check used to gate Minecraft tool advertisement
- * so non-Minecraft conversations pay zero tool-schema tokens, zero worker spawns, and zero overhead (T-09).
+ * The first look at a folder, cheap enough to run inline: a fixed handful of names and never a directory
+ * listing. `null` means the folder has a Gradle build whose modules have to be read to answer.
  */
-export function hasMinecraftMarkersSync(dirPath: string): boolean {
-  if (!dirPath || !existsSync(dirPath)) return false;
-  if (
-    existsSync(join(dirPath, 'minecraftinstance.json')) ||
-    existsSync(join(dirPath, 'mmc-pack.json')) ||
-    existsSync(join(dirPath, 'pack.mcmeta')) ||
-    existsSync(join(dirPath, 'src', 'main', 'resources', 'META-INF', 'mods.toml')) ||
-    existsSync(join(dirPath, 'src', 'main', 'resources', 'META-INF', 'neoforge.mods.toml')) ||
-    existsSync(join(dirPath, 'src', 'main', 'resources', 'fabric.mod.json')) ||
-    existsSync(join(dirPath, 'src', 'main', 'resources', 'quilt.mod.json'))
-  ) {
-    return true;
-  }
-  if (existsSync(join(dirPath, 'profile.json')) && existsSync(join(dirPath, 'mods'))) {
-    return true;
-  }
-  const hasGradle = existsSync(join(dirPath, 'build.gradle')) || existsSync(join(dirPath, 'build.gradle.kts')) || existsSync(join(dirPath, 'settings.gradle')) || existsSync(join(dirPath, 'settings.gradle.kts'));
-  if (!hasGradle && existsSync(join(dirPath, 'mods')) && (existsSync(join(dirPath, 'config')) || existsSync(join(dirPath, 'options.txt')))) {
-    return true;
-  }
-  if (hasGradle) {
-    try {
-      for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name.startsWith('.') || ['build', 'run', 'runs', 'gradle', 'node_modules'].includes(entry.name)) continue;
-        const sub = join(dirPath, entry.name, 'src', 'main', 'resources');
-        if (
-          existsSync(join(sub, 'META-INF', 'mods.toml')) ||
-          existsSync(join(sub, 'META-INF', 'neoforge.mods.toml')) ||
-          existsSync(join(sub, 'fabric.mod.json')) ||
-          existsSync(join(sub, 'quilt.mod.json'))
-        ) {
-          return true;
-        }
-      }
-    } catch {}
-  }
-  return false;
+export function quickMinecraftMarkers(dirPath: string): boolean | null {
+  const has = (...parts: string[]) => existsSync(join(dirPath, ...parts));
+  if (!dirPath || !has()) return false;
+  if (has('minecraftinstance.json') || has('mmc-pack.json') || has('pack.mcmeta')) return true;
+  const resources = ['src', 'main', 'resources'];
+  if (has(...resources, 'META-INF', 'mods.toml') || has(...resources, 'META-INF', 'neoforge.mods.toml') || has(...resources, 'fabric.mod.json') || has(...resources, 'quilt.mod.json')) return true;
+  if (has('mods') && (has('profile.json') || has('config') || has('options.txt') || has('server.properties')) && !has('build.gradle') && !has('build.gradle.kts')) return true;
+  return has('build.gradle') || has('build.gradle.kts') || has('settings.gradle') || has('settings.gradle.kts') || (has('instance.json') && has('mods')) ? null : false;
 }

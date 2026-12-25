@@ -14,7 +14,7 @@ import { Store } from '../broker/store.ts';
 import { paths } from '../broker/paths.ts';
 import { continuityBlock } from '../broker/context-plan.ts';
 import { localOnly, sourcePolicy } from '../broker/tools/contracts.ts';
-import { excludedDirectories, loadPalIgnore } from '../broker/workspace/policy.ts';
+import { excludedDirectories, palIgnore } from '../broker/workspace/policy.ts';
 import { applyStockPalImport, previewStockPalImport } from '../broker/stock-import.ts';
 import { workbenchFixture, skipWithoutHelper } from './fixtures/workbench.ts';
 import type { OllamaMessage } from '../broker/ollama.ts';
@@ -211,14 +211,13 @@ test('F-04 & T-14: modding excluded dirs, .palignore, collection empty-mask prun
     assert.ok(excludedDirectories.includes(dir), `excludedDirectories must include ${dir}`);
   }
 
-  // 2. .palignore loader parses valid entries and ignores comments/escapes
+  // 2. .palignore applies as a whole, comments aside, and its rules never reach out of the folder
   const rootDir = await mkdtemp(join(tmpdir(), 'pal-mc-ignore-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   await writeFile(join(rootDir, '.palignore'), '# comment\nscratch-out/\nlogs/*.log\n../escape\n');
-  const ignored = loadPalIgnore(rootDir);
+  const ignored = await palIgnore(rootDir);
   assert.ok(ignored.dirs.includes('scratch-out'));
-  assert.ok(ignored.globs.includes('logs/*.log'));
-  assert.ok(!ignored.globs.some(g => g.includes('..')));
+  assert.deepEqual([await ignored.hides('logs/a.log', false), await ignored.hides('logs/a.txt', false), await ignored.hides('x/scratch-out/a', false), await ignored.hides('escape', false)], [true, false, true, false]);
 
   // 3. Collection removal prunes empty [] bindings instead of leaving behind a suppression mask
   const colDir = await mkdtemp(join(tmpdir(), 'pal-mc-col-mask-'));

@@ -50,6 +50,7 @@ test('T-09 & Decision #3: read-only LinkGrants inherit active session trust, enf
     assert.equal(detected.kind, 'general_folder');
     const st0 = await core.rpc('mc.status', {});
     assert.equal(st0.workerRunning, false);
+    assert.deepEqual(st0.builds, { bytes: 0, receipts: 0 });
 
     // 3. Forbidden roots are refused
     await assert.rejects(() => core.rpc('mc.link.add', { sourceCwd: modDir, targetPath: '/' }), /whole filesystem/i);

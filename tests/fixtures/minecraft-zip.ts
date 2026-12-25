@@ -30,6 +30,12 @@ export type ZipFixtureEntry = {
   versionMadeBy?: number;
   /** Override declared uncompressed size in header (for zip-bomb spoof tests). */
   spoofUncompressedSize?: number;
+  /** Declared compressed size, without that many bytes being there. */
+  spoofCompressedSize?: number;
+  /** A checksum, flag bits, method or local-header name that disagree with the content. */
+  crc?: number; flags?: number; method?: number; localName?: string;
+  /** Writes the sizes and the offset in a ZIP64 extra field, as writers of large archives do. */
+  zip64?: boolean;
 };
 
 export function buildZipBuffer(entries: ZipFixtureEntry[], options: { spoofEntryCount?: number } = {}): Buffer {
@@ -40,40 +46,42 @@ export function buildZipBuffer(entries: ZipFixtureEntry[], options: { spoofEntry
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.name, 'utf8');
     const raw = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(entry.content, 'utf8');
-    const method = entry.compress ? 8 : 0;
-    const payload = method === 8 ? deflateRawSync(raw) : raw;
-    const crc = crc32(raw);
+    const method = entry.method ?? (entry.compress ? 8 : 0), flags = entry.flags ?? 0x0800, localName = Buffer.from(entry.localName ?? entry.name, 'utf8');
+    const payload = entry.compress ? deflateRawSync(raw) : raw;
+    const crc = entry.crc ?? crc32(raw), declaredCompressed = entry.spoofCompressedSize ?? payload.length;
     const declaredUncompressed = entry.spoofUncompressedSize ?? raw.length;
 
-    const lfh = Buffer.alloc(30 + nameBuf.length);
+    const lfh = Buffer.alloc(30 + localName.length);
     lfh.writeUInt32LE(0x04034b50, 0);
     lfh.writeUInt16LE(20, 4);
-    lfh.writeUInt16LE(0x0800, 6);
+    lfh.writeUInt16LE(flags, 6);
     lfh.writeUInt16LE(method, 8);
     lfh.writeUInt32LE(crc, 14);
-    lfh.writeUInt32LE(payload.length, 18);
+    lfh.writeUInt32LE(declaredCompressed, 18);
     lfh.writeUInt32LE(declaredUncompressed, 22);
-    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(localName.length, 26);
     lfh.writeUInt16LE(0, 28);
-    nameBuf.copy(lfh, 30);
+    localName.copy(lfh, 30);
 
     localParts.push(lfh, payload);
 
-    const cdh = Buffer.alloc(46 + nameBuf.length);
+    const extra = Buffer.alloc(entry.zip64 ? 28 : 0);
+    if (entry.zip64) { extra.writeUInt16LE(1, 0); extra.writeUInt16LE(24, 2); extra.writeBigUInt64LE(BigInt(declaredUncompressed), 4); extra.writeBigUInt64LE(BigInt(declaredCompressed), 12); extra.writeBigUInt64LE(BigInt(offset), 20); }
+    const cdh = Buffer.alloc(46 + nameBuf.length + extra.length);
     cdh.writeUInt32LE(0x02014b50, 0);
     cdh.writeUInt16LE(entry.versionMadeBy ?? ((3 << 8) | 20), 4);
     cdh.writeUInt16LE(20, 6);
-    cdh.writeUInt16LE(0x0800, 8);
+    cdh.writeUInt16LE(flags, 8);
     cdh.writeUInt16LE(method, 10);
     cdh.writeUInt32LE(crc, 16);
-    cdh.writeUInt32LE(payload.length, 20);
-    cdh.writeUInt32LE(declaredUncompressed, 24);
+    cdh.writeUInt32LE(entry.zip64 ? 0xffffffff : declaredCompressed, 20);
+    cdh.writeUInt32LE(entry.zip64 ? 0xffffffff : declaredUncompressed, 24);
     cdh.writeUInt16LE(nameBuf.length, 28);
-    cdh.writeUInt16LE(0, 30);
+    cdh.writeUInt16LE(extra.length, 30);
     cdh.writeUInt16LE(0, 32);
     cdh.writeUInt32LE((entry.externalAttr ?? 0) >>> 0, 38);
-    cdh.writeUInt32LE(offset, 42);
-    nameBuf.copy(cdh, 46);
+    cdh.writeUInt32LE(entry.zip64 ? 0xffffffff : offset, 42);
+    nameBuf.copy(cdh, 46); extra.copy(cdh, 46 + nameBuf.length);
     cdParts.push(cdh);
 
     offset += lfh.length + payload.length;
