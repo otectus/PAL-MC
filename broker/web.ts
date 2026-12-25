@@ -5,10 +5,14 @@ import { lookup } from 'node:dns/promises';
 import { isIP, BlockList } from 'node:net';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { parseHTML } from 'linkedom';
+import { createRequire } from 'node:module';
 import type { Settings, SearchProvider, Source, ToolDefinition } from './types.ts';
 import { SearchCache, allowedBySites, compile, dedupeKey, recencies, validConstraints } from './web-plan.ts';
 import type { SearchConstraints } from './web-plan.ts';
+
+/** The HTML parser is loaded with the first page, because most runs of PAL never read one. */
+let html: typeof import('linkedom') | undefined;
+const parseHTML = (text: string) => (html ??= createRequire(import.meta.url)('linkedom') as typeof import('linkedom')).parseHTML(text);
 
 export type SearchResult = Source & { snippet: string };
 export type WebPage = { text: string; status: number; url: string; contentType: string; bytes?: Buffer };
